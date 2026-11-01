@@ -5,6 +5,89 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>tunlr — SSH Terminal for iOS</title>
     <style>
+        @font-face {
+            font-family: 'Fira Code';
+            src: url('fonts/fira-code-latin-400-normal.woff2') format('woff2');
+            font-weight: 400;
+            font-display: swap;
+        }
+
+        @font-face {
+            font-family: 'JetBrains Mono';
+            src: url('fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+            font-weight: 400;
+            font-display: swap;
+        }
+
+        @font-face {
+            font-family: 'Source Code Pro';
+            src: url('fonts/source-code-pro-latin-400-normal.woff2') format('woff2');
+            font-weight: 400;
+            font-display: swap;
+        }
+
+        :root {
+            --system-mono: 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+            --font: var(--system-mono);
+            --bg: #0c0c0c;
+            --fg: #c0c0c0;
+            --accent: #569cd6;
+            --highlight: #4ec9b0;
+            --muted: color-mix(in srgb, var(--fg) 62%, var(--bg));
+            --rule: color-mix(in srgb, var(--fg) 20%, var(--bg));
+            color-scheme: dark;
+        }
+
+        :root[data-theme="dracula"] {
+            --bg: #282a36;
+            --fg: #f8f8f2;
+            --accent: #bd93f9;
+            --highlight: #50fa7b;
+        }
+
+        :root[data-theme="nord"] {
+            --bg: #2e3440;
+            --fg: #d8dee9;
+            --accent: #81a1c1;
+            --highlight: #88c0d0;
+        }
+
+        :root[data-theme="gruvbox-dark"] {
+            --bg: #282828;
+            --fg: #ebdbb2;
+            --accent: #83a598;
+            --highlight: #d79921;
+        }
+
+        :root[data-theme="tokyo-night"] {
+            --bg: #1a1b26;
+            --fg: #c0caf5;
+            --accent: #7aa2f7;
+            --highlight: #9ece6a;
+        }
+
+        :root[data-theme="solarized-light"] {
+            --bg: #fdf6e3;
+            --fg: #586e75;
+            --accent: #268bd2;
+            --highlight: #2aa198;
+            --muted: #657b83;
+            --rule: #e6dfc8;
+            color-scheme: light;
+        }
+
+        :root[data-font="fira-code"] {
+            --font: 'Fira Code', var(--system-mono);
+        }
+
+        :root[data-font="jetbrains-mono"] {
+            --font: 'JetBrains Mono', var(--system-mono);
+        }
+
+        :root[data-font="source-code-pro"] {
+            --font: 'Source Code Pro', var(--system-mono);
+        }
+
         * {
             margin: 0;
             padding: 0;
@@ -12,13 +95,14 @@
         }
 
         body {
-            font-family: 'SF Mono', SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+            font-family: var(--font);
             font-size: 14px;
             line-height: 1.7;
-            color: #c0c0c0;
-            background: #0c0c0c;
+            color: var(--fg);
+            background: var(--bg);
             min-height: 100vh;
             padding: 2rem 1rem;
+            transition: background-color 0.2s, color 0.2s;
         }
 
         .terminal {
@@ -27,14 +111,14 @@
         }
 
         .prompt {
-            color: #569cd6;
+            color: var(--accent);
         }
 
         .cursor {
             display: inline-block;
             width: 8px;
             height: 15px;
-            background: #c0c0c0;
+            background: var(--fg);
             vertical-align: text-bottom;
             animation: blink 1s step-end infinite;
         }
@@ -47,13 +131,37 @@
             font-family: inherit;
             font-size: 14px;
             font-weight: normal;
-            color: #c0c0c0;
-            margin-bottom: 1.5rem;
+            color: var(--fg);
+            margin-bottom: 0.5rem;
         }
 
         h1 strong {
-            color: #4ec9b0;
+            color: var(--highlight);
             font-weight: normal;
+        }
+
+        .switcher {
+            color: var(--muted);
+            margin-bottom: 1.5rem;
+        }
+
+        .shuffle {
+            font: inherit;
+            color: var(--accent);
+            background: none;
+            border: none;
+            padding: 0;
+            margin-right: 1ch;
+            cursor: pointer;
+        }
+
+        .shuffle:hover {
+            color: var(--highlight);
+        }
+
+        .shuffle:focus-visible {
+            outline: 1px solid var(--highlight);
+            outline-offset: 2px;
         }
 
         .section {
@@ -61,17 +169,17 @@
         }
 
         .section-title {
-            color: #569cd6;
+            color: var(--accent);
             margin-bottom: 0.25rem;
         }
 
         .section p {
-            color: #808080;
+            color: var(--muted);
             margin-bottom: 0.5rem;
         }
 
         .divider {
-            color: #333;
+            color: var(--rule);
             margin: 1.5rem 0;
             overflow: hidden;
             white-space: nowrap;
@@ -82,13 +190,13 @@
         }
 
         .links a {
-            color: #808080;
+            color: var(--muted);
             text-decoration: none;
             margin-right: 2rem;
         }
 
         .links a:hover {
-            color: #4ec9b0;
+            color: var(--highlight);
         }
 
         @media (max-width: 600px) {
@@ -108,10 +216,19 @@
 <body>
     <div class="terminal">
         <h1><span class="prompt">$</span> ssh <strong>tunlr</strong> <span class="cursor"></span></h1>
+        <div class="switcher">
+            <button type="button" class="shuffle" aria-label="Switch to a random theme and font">[shuffle]</button>
+            <span class="current" aria-live="polite">tunlr · system mono</span>
+        </div>
 
         <div class="section">
             <div class="section-title"># terminal</div>
             <p>Full PTY emulation, xterm-256color, scrollback up to 50k lines. Metal GPU rendering. iPhone and iPad, portrait and landscape.</p>
+        </div>
+
+        <div class="section">
+            <div class="section-title"># sessions</div>
+            <p>Lists tmux sessions after connect: attach to one, start a new one, or always open the same one. Reconnects and re-attaches when you return to the app. Experimental zmx and agterm support.</p>
         </div>
 
         <div class="section">
@@ -126,12 +243,12 @@
 
         <div class="section">
             <div class="section-title"># input</div>
-            <p>On-device voice input via WhisperKit. No audio leaves your device. Keyboard toolbar with shortcut packs for Shell, Tmux, Vim, Claude Code.</p>
+            <p>On-device voice input via WhisperKit. No audio leaves your device. Keyboard toolbar with sticky Ctrl and Alt, shortcut packs for Shell, Tmux, Vim, Claude Code, and your own favorites.</p>
         </div>
 
         <div class="section">
             <div class="section-title"># appearance</div>
-            <p>14 themes. 4 monospace fonts. Adjustable font size.</p>
+            <p>24 themes, 7 of them light: Dracula, Nord, Gruvbox, Catppuccin, Tokyo Night, Rosé Pine, Kanagawa and more. SF Mono, Fira Code, JetBrains Mono, Source Code Pro. Adjustable font size.</p>
         </div>
 
         <div class="section">
@@ -148,5 +265,51 @@
             <a href="mailto:tunlrapp@proton.me">support</a>
         </div>
     </div>
+    <script>
+        (function () {
+            var themes = [
+                { id: '', name: 'tunlr' },
+                { id: 'dracula', name: 'Dracula' },
+                { id: 'nord', name: 'Nord' },
+                { id: 'gruvbox-dark', name: 'Gruvbox Dark' },
+                { id: 'tokyo-night', name: 'Tokyo Night' },
+                { id: 'solarized-light', name: 'Solarized Light' }
+            ];
+            var fonts = [
+                { id: '', name: 'system mono' },
+                { id: 'fira-code', name: 'Fira Code' },
+                { id: 'jetbrains-mono', name: 'JetBrains Mono' },
+                { id: 'source-code-pro', name: 'Source Code Pro' }
+            ];
+            var root = document.documentElement;
+            var label = document.querySelector('.current');
+            var themeIndex = 0;
+            var fontIndex = 0;
+
+            function pickOther(length, current) {
+                var next = Math.floor(Math.random() * (length - 1));
+                if (next >= current) {
+                    next += 1;
+                }
+                return next;
+            }
+
+            function setAttr(name, value) {
+                if (value) {
+                    root.setAttribute(name, value);
+                } else {
+                    root.removeAttribute(name);
+                }
+            }
+
+            document.querySelector('.shuffle').addEventListener('click', function () {
+                themeIndex = pickOther(themes.length, themeIndex);
+                fontIndex = pickOther(fonts.length, fontIndex);
+                setAttr('data-theme', themes[themeIndex].id);
+                setAttr('data-font', fonts[fontIndex].id);
+                label.textContent = themes[themeIndex].name + ' · ' + fonts[fontIndex].name;
+            });
+        })();
+    </script>
 </body>
 </html>
