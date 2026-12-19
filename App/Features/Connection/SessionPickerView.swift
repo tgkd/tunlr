@@ -21,12 +21,6 @@ struct SessionPickerView: View {
         return creatableBackends.first
     }
 
-    private var backendsWithEntries: [SessionBackendKind] {
-        SessionBackendKind.allCases.filter { backend in
-            choice.entries.contains { $0.backend == backend }
-        }
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -37,17 +31,14 @@ struct SessionPickerView: View {
                     }
                 }
 
-                ForEach(backendsWithEntries, id: \.self) { backend in
-                    Section {
-                        ForEach(choice.entries.filter { $0.backend == backend }) { entry in
-                            SessionPickerEntryRow(entry: entry) {
-                                onSelect(entry)
-                            }
-                        }
-                    } header: {
-                        SessionPickerBackendHeader(backend: backend)
-                    }
+                ForEach(SessionBackendKind.allCases, id: \.self) { backend in
+                    sessionSection(
+                        backend.displayName,
+                        experimental: backend.isExperimental,
+                        entries: choice.entries.filter { $0.kittyWindow == nil && $0.backend == backend }
+                    )
                 }
+                sessionSection("kitty", experimental: true, entries: choice.entries.filter { $0.kittyWindow != nil })
 
                 Section {
                     Button {
@@ -67,6 +58,21 @@ struct SessionPickerView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { onCancel() }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionSection(_ title: String, experimental: Bool, entries: [RemoteSessionEntry]) -> some View {
+        if !entries.isEmpty {
+            Section {
+                ForEach(entries) { entry in
+                    SessionPickerEntryRow(entry: entry) {
+                        onSelect(entry)
+                    }
+                }
+            } header: {
+                SessionPickerBackendHeader(title: title, experimental: experimental)
             }
         }
     }
@@ -106,12 +112,13 @@ struct SessionPickerView: View {
 }
 
 private struct SessionPickerBackendHeader: View {
-    let backend: SessionBackendKind
+    let title: String
+    let experimental: Bool
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(backend.displayName)
-            if backend.isExperimental {
+            Text(title)
+            if experimental {
                 Text("Experimental")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -127,7 +134,7 @@ private struct SessionPickerEntryRow: View {
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.name)
+                Text(entry.displayTitle)
                     .foregroundStyle(.primary)
                 if !entry.detail.isEmpty {
                     Text(entry.detail)

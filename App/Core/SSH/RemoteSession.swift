@@ -25,7 +25,23 @@ struct RemoteSessionEntry: Sendable, Equatable, Hashable, Identifiable {
     let detail: String
     let attachCommand: String
 
-    var id: String { "\(backend.rawValue):\(targetID)" }
+    var kittyWindow: KittyWindow? = nil
+
+    var id: String { kittyWindow.map { "kitty:\($0.id)" } ?? "\(backend.rawValue):\(targetID)" }
+    var displayTitle: String { kittyWindow?.title ?? name }
+}
+
+struct KittyWindow: Sendable, Hashable {
+    let id: String
+    let title: String
+    let sessionName: String?
+    let backend: SessionBackendKind
+    let targetID: String
+}
+
+protocol RemoteWindowSource: Sendable {
+    var listCommand: String { get }
+    func parse(listOutput: String) -> [KittyWindow]
 }
 
 enum SessionAttachPreference: Codable, Sendable, Equatable {

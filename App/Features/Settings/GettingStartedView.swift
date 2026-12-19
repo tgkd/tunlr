@@ -102,6 +102,23 @@ struct GettingStartedView: View {
             } header: {
                 Text("Tips")
             }
+
+            Section {
+                TipRow(
+                    icon: "macwindow",
+                    title: "Show kitty windows in the session picker",
+                    detail: "On your Mac, add these lines to kitty.conf. Use an absolute path for the socket."
+                )
+                CodeBlock(text: "allow_remote_control socket-only\nlisten_on unix:/tmp/kitty-socket")
+                TipRow(
+                    icon: "terminal",
+                    title: "Run a program in zmx or tmux",
+                    detail: "tunlr lists only windows running a zmx or tmux client. For example, run this in a kitty window:"
+                )
+                CodeBlock(text: "zmx attach work")
+            } header: {
+                Text("kitty (Experimental)")
+            }
         }
         .navigationTitle("Getting Started")
         .navigationBarTitleDisplayMode(.inline)

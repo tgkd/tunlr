@@ -284,6 +284,109 @@ private enum RemoteShellLines {
     }
 }
 
+@Suite("kitty windows")
+struct KittyWindowTests {
+    private let source = KittyWindowSource()
+    private let capture = """
+    @@tunlr-kitty-ls@@
+    [
+      {"id": 1, "tabs": [
+        {"id": 1, "title": "sh", "windows": [
+          {
+            "cmdline": ["-sh"], "cwd": "PLACEHOLDER",
+            "env": {"KITTY_WINDOW_ID": "PLACEHOLDER", "WINDOWID": "PLACEHOLDER"},
+            "foreground_processes": [{"cmdline": ["-sh"], "cwd": "PLACEHOLDER", "pid": 68232}],
+            "id": 1, "pid": 68232, "session_name": "", "title": "sh"
+          }
+        ]}
+      ]},
+      {"id": 2, "tabs": [
+        {"id": 2, "title": "api server", "title_overridden": true, "windows": [
+          {
+            "cmdline": ["/PLACEHOLDER/zmx", "attach", "kitty-demo", "/bin/sh", "-c", "echo ready; sleep 60"],
+            "env": {"KITTY_WINDOW_ID": "PLACEHOLDER", "WINDOWID": "PLACEHOLDER"},
+            "foreground_processes": [{
+              "cmdline": ["/PLACEHOLDER/zmx", "attach", "kitty-demo", "/bin/sh", "-c", "echo ready; sleep 60"],
+              "cwd": "PLACEHOLDER", "pid": 68255
+            }],
+            "id": 2, "pid": 68255, "session_name": "", "title": "zmx"
+          }
+        ]}
+      ]}
+    ]
+    """
+
+    @Test func matchesForegroundClientsWithZmxTakingPriority() {
+        let zmx = KittyWindow(id: "0:2", title: "api server", sessionName: nil, backend: .zmx, targetID: "kitty-demo")
+        #expect(source.parse(listOutput: capture + "\n@@tunlr-tmux-clients@@\n") == [zmx])
+        let clients = "\n@@tunlr-tmux-clients@@\n68232 $3\n68255 $4\n"
+        let tmux = KittyWindow(id: "0:1", title: "sh", sessionName: nil, backend: .tmux, targetID: "$3")
+        #expect(source.parse(listOutput: capture + clients) == [tmux, zmx])
+    }
+
+    @Test func skipsBadSocketsAndToleratesMissingClients() {
+        #expect(source.parse(listOutput: "").isEmpty)
+        let windows = source.parse(listOutput: "@@tunlr-kitty-ls@@\nnot JSON\n" + capture + "\n" + capture)
+        #expect(windows.map(\.id) == ["1:2", "2:2"])
+        #expect(windows.map(\.targetID) == ["kitty-demo", "kitty-demo"])
+    }
+
+    @Test func distinguishesSplitWindowsAndIgnoresNonAttachCommands() {
+        let output = """
+        @@tunlr-kitty-ls@@
+        [{"tabs":[{"title":"dev","windows":[
+          {"id":1,"title":"logs","session_name":"work","foreground_processes":[{"pid":12}]},
+          {"id":2,"title":"api","foreground_processes":[{"cmdline":["zmx","attach","build"]}]},
+          {"id":3,"cmdline":["zmx","attach","ignored"],"foreground_processes":[
+            {"cmdline":["zmx","attach","-h"]},{"cmdline":["zmx","attach",""]},{"cmdline":["zmx","list"]}
+          ]}
+        ]},{"windows":[{"id":4,"title":"shell","foreground_processes":[{"pid":13}]}]}]}]
+        @@tunlr-tmux-clients@@
+        12 $1
+        13 $2
+        """
+        let windows = source.parse(listOutput: output)
+        #expect(windows.map(\.title) == ["dev (logs)", "dev (api)", "shell"])
+        #expect(windows.first?.sessionName == "work")
+    }
+
+    private struct FakeSource: RemoteWindowSource {
+        let listCommand = "windows"
+
+        func parse(listOutput: String) -> [KittyWindow] {
+            [
+                KittyWindow(id: "0:1", title: "Tab 10", sessionName: nil, backend: .zmx, targetID: "z-build"),
+                KittyWindow(id: "0:2", title: "Tab 2", sessionName: "work", backend: .zmx, targetID: "z-build"),
+                KittyWindow(id: "0:3", title: "Gone", sessionName: nil, backend: .tmux, targetID: "z-build"),
+            ]
+        }
+    }
+
+    @Test func replacesOnlyLiveMatchesAndPreservesAttachIdentity() async throws {
+        let backends = [FakeSessionBackend(kind: .tmux, listCommand: "t"), FakeSessionBackend(kind: .zmx, listCommand: "z")]
+        let discovery = RemoteSessionDiscovery(backends: backends, sources: [FakeSource()])
+        var responses: [String: FakeRemoteCommandRunner.Response] = [
+            "t": .output("main", status: 0), "z": .output("build\nnotes", status: 0), "windows": .failure,
+        ]
+        let runner = FakeRemoteCommandRunner(responses: responses)
+        let plain = await RemoteSessionDiscovery(backends: backends, sources: []).discover(using: runner)
+        #expect(await discovery.discover(using: runner) == plain)
+        responses["windows"] = .output("ok", status: 0)
+        let entries = await discovery.discover(using: FakeRemoteCommandRunner(responses: responses))
+        #expect(entries.map(\.displayTitle) == ["main", "notes", "Tab 2", "Tab 10"])
+        #expect(Set(entries.map(\.id)).count == 4)
+        let original = try #require(plain.first { $0.name == "build" })
+        let rows = entries.filter { $0.kittyWindow != nil }
+        #expect(rows.map(\.detail) == ["zmx build · work", "zmx build"])
+        for row in rows {
+            #expect(row.backend == original.backend)
+            #expect(row.targetID == original.targetID)
+            #expect(row.name == original.name)
+            #expect(row.attachCommand == original.attachCommand)
+        }
+    }
+}
+
 @Suite("RemoteSessionDiscovery")
 struct RemoteSessionDiscoveryTests {
     @Test func mergesBackendsInOrderSortedByName() async {

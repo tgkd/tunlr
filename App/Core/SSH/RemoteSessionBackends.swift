@@ -177,6 +177,130 @@ struct AgtermSessionBackend: RemoteSessionBackend {
     }
 }
 
+struct KittyWindowSource: RemoteWindowSource {
+    private static let windowMarker = "@@tunlr-kitty-ls@@"
+    private static let clientMarker = "@@tunlr-tmux-clients@@"
+
+    var listCommand: String {
+        let script = #"""
+        export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/Applications/kitty.app/Contents/MacOS:$HOME/Applications/kitty.app/Contents/MacOS"
+        config="${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitty.conf"
+        path="$(awk '/^[[:space:]]*listen_on[[:space:]]+unix:\// {
+            sub(/^[[:space:]]*listen_on[[:space:]]+unix:/, "")
+            sub(/[[:space:]]+$/, "")
+            path = $0
+        } END { print path }' "$config" 2>/dev/null)"
+        [ -n "$path" ] || exit 0
+        token='{kitty_pid}'
+        case "$path" in
+            *"$token"*) prefix="${path%%"$token"*}"; suffix="${path#*"$token"}" ;;
+            *) prefix="$path-"; suffix='' ;;
+        esac
+        for s in "$prefix"*"$suffix"; do
+            [ -S "$s" ] || continue
+            echo '\#(Self.windowMarker)'
+            kitten @ --to "unix:$s" ls </dev/null 2>/dev/null
+            echo
+        done
+        echo '\#(Self.clientMarker)'
+        tmux -u list-clients -F '#{client_pid} #{session_id}' 2>/dev/null
+        """#
+        return "sh -c " + ShellQuote.quote(script)
+    }
+
+    func parse(listOutput: String) -> [KittyWindow] {
+        var blocks: [String] = []
+        var clients: [Int: String] = [:]
+        var readingClients = false
+        for line in RemoteShell.lines(listOutput) {
+            if line == Self.windowMarker {
+                blocks.append("")
+                readingClients = false
+            } else if line == Self.clientMarker {
+                readingClients = true
+            } else if readingClients {
+                let fields = line.split(separator: " ")
+                if fields.count == 2, let pid = Int(fields[0]), fields[1].hasPrefix("$") {
+                    clients[pid] = String(fields[1])
+                }
+            } else if !blocks.isEmpty {
+                blocks[blocks.count - 1].append(contentsOf: line)
+                blocks[blocks.count - 1].append("\n")
+            }
+        }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        var result: [KittyWindow] = []
+        for (index, block) in blocks.enumerated() {
+            guard let screens = try? decoder.decode([OSWindow].self, from: Data(block.utf8)) else { continue }
+            for tab in screens.flatMap({ $0.tabs ?? [] }) {
+                result += tab.matches(socket: index, clients: clients)
+            }
+        }
+        return result
+    }
+
+    private struct OSWindow: Decodable {
+        let tabs: [Tab]?
+    }
+
+    private struct Tab: Decodable {
+        let title: String?
+        let windows: [Window]?
+
+        func matches(socket: Int, clients: [Int: String]) -> [KittyWindow] {
+            let matches = (windows ?? []).compactMap { window -> (Window, SessionBackendKind, String)? in
+                guard let (backend, target) = window.target(clients: clients) else { return nil }
+                return (window, backend, target)
+            }
+            return matches.map { window, backend, target in
+                var label = title ?? ""
+                if label.isEmpty {
+                    label = window.title ?? ""
+                } else if matches.count > 1, let subtitle = window.title, !subtitle.isEmpty {
+                    label += " (\(subtitle))"
+                }
+                return KittyWindow(
+                    id: "\(socket):\(window.id)",
+                    title: label.isEmpty ? target : label,
+                    sessionName: window.sessionName.flatMap { $0.isEmpty ? nil : $0 },
+                    backend: backend,
+                    targetID: target
+                )
+            }
+        }
+    }
+
+    private struct Window: Decodable {
+        let id: Int
+        let title: String?
+        let sessionName: String?
+        let foregroundProcesses: [ForegroundProcess]?
+
+        func target(clients: [Int: String]) -> (SessionBackendKind, String)? {
+            let processes = foregroundProcesses ?? []
+            for process in processes {
+                guard let args = process.cmdline, args.count >= 3,
+                      args[0].split(separator: "/").last == "zmx", args[1] == "attach",
+                      !args[2].isEmpty, !args[2].hasPrefix("-") else { continue }
+                return (.zmx, args[2])
+            }
+            for process in processes {
+                if let pid = process.pid, let session = clients[pid] {
+                    return (.tmux, session)
+                }
+            }
+            return nil
+        }
+    }
+
+    private struct ForegroundProcess: Decodable {
+        let pid: Int?
+        let cmdline: [String]?
+    }
+}
+
 enum RemoteSessionBackends {
     static let all: [any RemoteSessionBackend] = [
         TmuxSessionBackend(),
