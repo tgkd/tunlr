@@ -29,8 +29,9 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     private(set) var lastSentData: ArraySlice<UInt8>?
     private(set) var pendingResize: (cols: Int, rows: Int)?
 
-    private var outputBuffer: [UInt8] = []
-    private var flushTask: Task<Void, Never>?
+    private lazy var outputCoalescer = TerminalOutputCoalescer { [weak self] bytes in
+        self?.terminalView?.feed(byteArray: bytes[...])
+    }
 
     init(sshSession: SSHSession) {
         self.sshSession = sshSession
@@ -45,7 +46,7 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     }
 
     private func beginShellOutputFeed() {
-        outputTask?.cancel()
+        stopOutputFeed()
         let cellSize = cellPixelSize()
         outputTask = Task { [weak self] in
             guard let self else { return }
@@ -56,7 +57,10 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
                     guard !Task.isCancelled else { break }
                     self.handleOutput(output)
                 }
+                if !Task.isCancelled { self.outputCoalescer.finish() }
             } catch {
+                guard !Task.isCancelled else { return }
+                self.outputCoalescer.finish()
                 let message = "\r\n\u{1B}[31mShell error: \(error.localizedDescription)\u{1B}[0m\r\n"
                 self.terminalView?.feed(text: message)
             }
@@ -64,20 +68,20 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     }
 
     func startOutputFeed(from stream: AsyncStream<ShellOutput>) {
-        outputTask?.cancel()
+        stopOutputFeed()
         outputTask = Task { [weak self] in
             for await output in stream {
                 guard !Task.isCancelled else { break }
-                await self?.handleOutput(output)
+                self?.handleOutput(output)
             }
+            if !Task.isCancelled { self?.outputCoalescer.finish() }
         }
     }
 
     func stopOutputFeed() {
         outputTask?.cancel()
         outputTask = nil
-        flushTask?.cancel()
-        flushTask = nil
+        outputCoalescer.discard()
     }
 
     // MARK: - TerminalViewDelegate
@@ -191,20 +195,7 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
         case .stdout(let data): bytes = Array(data)
         case .stderr(let data): bytes = Array(data)
         }
-        outputBuffer.append(contentsOf: bytes)
-        scheduleFlush()
-    }
-
-    private func scheduleFlush() {
-        guard flushTask == nil else { return }
-        flushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 16_000_000)
-            guard let self, !Task.isCancelled else { return }
-            let data = self.outputBuffer
-            MemoryHygiene.zeroOut(&self.outputBuffer)
-            self.flushTask = nil
-            self.terminalView?.feed(byteArray: ArraySlice(data))
-        }
+        outputCoalescer.append(bytes)
     }
 
     private func handleResize(cols: Int, rows: Int) {
@@ -235,6 +226,5 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     deinit {
         outputTask?.cancel()
         resizeDebounceTask?.cancel()
-        flushTask?.cancel()
     }
 }
