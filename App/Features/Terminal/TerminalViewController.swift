@@ -23,6 +23,7 @@ final class TerminalViewController: UIViewController {
     private var currentAppearance: TerminalAppearance?
     private var toolbarAccessory: SimpleTerminalAccessory?
     private var pinchZoom: TerminalPinchZoom?
+    private var tapFocus: TerminalTapFocus?
     private let jumpToBottomButton = JumpToBottomButton()
     private var toolbarMetrics: ToolbarMetrics {
         ToolbarMetrics.metrics(isPad: traitCollection.userInterfaceIdiom == .pad)
@@ -102,6 +103,7 @@ final class TerminalViewController: UIViewController {
         pinchZoom = TerminalPinchZoom(terminalView: terminalView, previewContainer: view) { [weak self] size in
             self?.onFontSizeCommit?(size)
         }
+        tapFocus = TerminalTapFocus(terminalView: terminalView)
 
         dataSource.attachTerminalView(terminalView)
         dataSource.delegate = self

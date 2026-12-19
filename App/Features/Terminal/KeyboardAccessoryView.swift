@@ -77,6 +77,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         }
     }
 
+    private let haptics = UIImpactFeedbackGenerator(style: .light)
     private let controls = UIView()
     private let scrollView = KeyScrollView()
     private let menuButton = UIButton(type: .system)
@@ -129,6 +130,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         menuButton.showsMenuAsPrimaryAction = true
         menuButton.accessibilityLabel = "Shortcuts"
         menuButton.isHidden = true
+        menuButton.addAction(UIAction { [weak self] _ in self?.playPressFeedback() }, for: .menuActionTriggered)
         controls.addSubview(menuButton)
         micButton.accessibilityLabel = "Dictate"
         micButton.isHidden = true
@@ -211,7 +213,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
 
     private func shortcutAction(_ shortcut: Shortcut) -> UIAction {
         let action = UIAction(title: shortcut.label, image: UIImage(systemName: shortcut.icon)) { [weak self] _ in
-            UIDevice.current.playInputClick()
+            self?.playPressFeedback()
             self?.terminalView?.send(shortcut.bytes)
         }
         action.subtitle = shortcut.shortcutDisplay
@@ -317,8 +319,14 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         }
     }
 
-    private func press(_ kind: ToolbarButtonKind) {
+    private func playPressFeedback() {
         UIDevice.current.playInputClick()
+        haptics.impactOccurred()
+        haptics.prepare()
+    }
+
+    private func press(_ kind: ToolbarButtonKind) {
+        playPressFeedback()
         if kind == .ctrl {
             controlLatch = controlLatch.next
         } else if kind == .alt {
@@ -347,15 +355,18 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
     }
 
     @objc private func micTapped() {
-        UIDevice.current.playInputClick()
+        playPressFeedback()
         onMicrophoneTapped?()
     }
 
     @objc private func toggleKeyboard() {
-        UIDevice.current.playInputClick()
+        playPressFeedback()
         if isKeyboardDocked {
             _ = terminalView?.resignFirstResponder()
         } else {
+            if terminalView?.isFirstResponder == true {
+                _ = terminalView?.resignFirstResponder()
+            }
             _ = terminalView?.becomeFirstResponder()
         }
     }

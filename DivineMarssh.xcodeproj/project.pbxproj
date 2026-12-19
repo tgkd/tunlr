@@ -106,6 +106,7 @@
 		FA0001030000003200000032 /* DictationBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0002030000003200000032 /* DictationBar.swift */; };
 		FA0001040000003300000033 /* TerminalOutputCoalescer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0002040000003300000033 /* TerminalOutputCoalescer.swift */; };
 		FA0001050000003400000034 /* TerminalPinchZoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0002050000003400000034 /* TerminalPinchZoom.swift */; };
+		82B3096082964E51B0DCDFBF /* TerminalTapFocus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9400E5CC66434B7BA32C7E31 /* TerminalTapFocus.swift */; };
 		FA0001060000003500000035 /* TerminalLinkValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0002060000003500000035 /* TerminalLinkValidator.swift */; };
 		FA0001070000003600000036 /* TerminalLinkOpener.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0002070000003600000036 /* TerminalLinkOpener.swift */; };
 		FA0001080000003700000037 /* JumpToBottomButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA0002080000003700000037 /* JumpToBottomButton.swift */; };
@@ -222,6 +223,7 @@
 		FA0002030000003200000032 /* DictationBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationBar.swift; sourceTree = "<group>"; };
 		FA0002040000003300000033 /* TerminalOutputCoalescer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOutputCoalescer.swift; sourceTree = "<group>"; };
 		FA0002050000003400000034 /* TerminalPinchZoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPinchZoom.swift; sourceTree = "<group>"; };
+		9400E5CC66434B7BA32C7E31 /* TerminalTapFocus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalTapFocus.swift; sourceTree = "<group>"; };
 		FA0002060000003500000035 /* TerminalLinkValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLinkValidator.swift; sourceTree = "<group>"; };
 		FA0002070000003600000036 /* TerminalLinkOpener.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalLinkOpener.swift; sourceTree = "<group>"; };
 		FA0002080000003700000037 /* JumpToBottomButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JumpToBottomButton.swift; sourceTree = "<group>"; };
@@ -316,6 +318,7 @@
 				FA0002030000003200000032 /* DictationBar.swift */,
 				FA0002040000003300000033 /* TerminalOutputCoalescer.swift */,
 				FA0002050000003400000034 /* TerminalPinchZoom.swift */,
+				9400E5CC66434B7BA32C7E31 /* TerminalTapFocus.swift */,
 				FA0002060000003500000035 /* TerminalLinkValidator.swift */,
 				FA0002070000003600000036 /* TerminalLinkOpener.swift */,
 				FA0002080000003700000037 /* JumpToBottomButton.swift */,
@@ -745,6 +748,7 @@
 				FA0001030000003200000032 /* DictationBar.swift in Sources */,
 				FA0001040000003300000033 /* TerminalOutputCoalescer.swift in Sources */,
 				FA0001050000003400000034 /* TerminalPinchZoom.swift in Sources */,
+				82B3096082964E51B0DCDFBF /* TerminalTapFocus.swift in Sources */,
 				FA0001060000003500000035 /* TerminalLinkValidator.swift in Sources */,
 				FA0001070000003600000036 /* TerminalLinkOpener.swift in Sources */,
 				FA0001080000003700000037 /* JumpToBottomButton.swift in Sources */,
