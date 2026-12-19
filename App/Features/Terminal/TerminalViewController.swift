@@ -202,7 +202,9 @@ final class TerminalViewController: UIViewController {
     }
 
     private func notifyTerminalSize() {
+        terminalView.layoutIfNeeded()
         guard let size = terminalSize() else { return }
+        dataSource.openShellIfNeeded(cols: size.cols, rows: size.rows)
         onSizeChange?(size.cols, size.rows)
     }
 

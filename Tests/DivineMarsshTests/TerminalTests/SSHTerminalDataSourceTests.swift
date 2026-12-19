@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SwiftTerm
 @testable import DivineMarssh
 
 // MARK: - Mock Types
@@ -107,6 +108,24 @@ struct SSHTerminalDataSourceTests {
         #expect(dataSource.currentScrollPosition == 0.0)
         #expect(dataSource.lastSentData == nil)
         #expect(dataSource.pendingResize == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func shellOpensWithTheLaidOutSize() async throws {
+        let mockClient = MockTerminalSSHClient()
+        let session = SSHSession(connectionHandler: RecordingConnectionHandler(client: mockClient))
+        try await session.connect(profile: makeTestProfile())
+        let dataSource = SSHTerminalDataSource(sshSession: session)
+        let terminalView = TerminalView(frame: .zero, font: nil)
+
+        dataSource.attachTerminalView(terminalView)
+        dataSource.openShellIfNeeded(cols: 80, rows: 25)
+        dataSource.handleResizeForTesting(cols: 142, rows: 60)
+        while !mockClient.shellOpened { await Task.yield() }
+
+        #expect(mockClient.lastPTY?.cols == 142)
+        #expect(mockClient.lastPTY?.rows == 60)
+        dataSource.stopOutputFeed()
     }
 
     @Test @MainActor

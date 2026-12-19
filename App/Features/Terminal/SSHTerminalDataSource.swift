@@ -28,6 +28,8 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     private(set) var currentScrollPosition: Double = 0.0
     private(set) var lastSentData: ArraySlice<UInt8>?
     private(set) var pendingResize: (cols: Int, rows: Int)?
+    private var latestSize: (cols: Int, rows: Int)?
+    private var awaitsShell = false
 
     private lazy var outputCoalescer = TerminalOutputCoalescer { [weak self] bytes in
         self?.terminalView?.feed(byteArray: bytes[...])
@@ -42,17 +44,27 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
         self.terminalView = terminalView
         terminalView.terminalDelegate = self
         observeOscEvents(terminalView)
-        beginShellOutputFeed()
+        awaitsShell = true
     }
 
-    private func beginShellOutputFeed() {
+    func openShellIfNeeded(cols: Int, rows: Int) {
+        guard awaitsShell else { return }
+        handleResize(cols: cols, rows: rows)
+    }
+
+    private func beginShellOutputFeed(cols: Int, rows: Int) {
         stopOutputFeed()
         let cellSize = cellPixelSize()
         outputTask = Task { [weak self] in
             guard let self else { return }
             do {
                 await self.sshSession.setCellPixelSize(width: cellSize.width, height: cellSize.height)
+                let term = await self.sshSession.ptyConfiguration.term
+                await self.sshSession.requestPTY(cols: cols, rows: rows, term: term)
                 let stream = try await self.sshSession.openShellChannel()
+                if let latest = self.latestSize, latest != (cols, rows) {
+                    try? await self.sshSession.sendWindowChange(cols: latest.cols, rows: latest.rows)
+                }
                 for await output in stream {
                     guard !Task.isCancelled else { break }
                     self.handleOutput(output)
@@ -199,13 +211,20 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     }
 
     private func handleResize(cols: Int, rows: Int) {
+        guard cols > 0, rows > 0 else { return }
         pendingResize = (cols: cols, rows: rows)
+        latestSize = pendingResize
         resizeDebounceTask?.cancel()
         resizeDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 100_000_000)
             guard !Task.isCancelled else { return }
             guard let self, let resize = self.pendingResize else { return }
             self.pendingResize = nil
+            if self.awaitsShell {
+                self.awaitsShell = false
+                self.beginShellOutputFeed(cols: resize.cols, rows: resize.rows)
+                return
+            }
             let cellSize = self.cellPixelSize()
             await self.sshSession.setCellPixelSize(width: cellSize.width, height: cellSize.height)
             try? await self.sshSession.sendWindowChange(cols: resize.cols, rows: resize.rows)
