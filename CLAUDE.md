@@ -63,6 +63,7 @@ To add a new setting: add property with default to `TerminalAppearance` + add `d
 - Attaching means `SSHSession.setShellCommand(entry.attachCommand)` before the session is published; `openShellChannel()` then requests a PTY and execs that command instead of a login shell. Foreground reconnect rediscovers and re-attaches the same session by backend and name.
 - Backends are data: conform to `RemoteSessionBackend` (list command, parser, attach command baked into each entry, optional create command) and append to `RemoteSessionBackends.all`. Remote commands run in a non-login shell, so they extend `PATH` themselves.
 - tmux attach uses `attach-session -t <session_id>`, never `new -A`: a vanished session must fail, not silently become a new one. zmx attach creates on a missing name, which is why zmx/agterm are marked experimental.
+- kitty has no attach, so it is a `RemoteWindowSource`, not a backend: `RemoteSessionDiscovery` joins its windows to live tmux/zmx entries and keeps their backend, name and attach command.
 
 ### Background/Foreground Handling (`SSHSessionManager`)
 - Background: caches terminal state, gracefully disconnects SSH session
@@ -75,6 +76,7 @@ To add a new setting: add property with default to `TerminalAppearance` + add `d
 
 ## Architecture: Terminal UI
 
-- `SimpleTerminalAccessory` (UIInputView) — data-driven keyboard toolbar, configured by `[ToolbarButtonKind]` array from appearance settings.
-- Predefined shortcut packs (Shell, Tmux, Vim, Claude) are defined in `ShortcutPackCatalog`. Users enable/disable packs and can favorite individual shortcuts.
-- Voice input via on-device WhisperKit speech-to-text (not cloud-based).
+- `SimpleTerminalAccessory` (UIInputView) — the always-visible bottom key row, a plain subview pinned to `keyboardLayoutGuide`, never an `inputAccessoryView`. Content comes from appearance settings: pinned Ctrl/Alt, the other configured keys, then favorites. No keyboard notifications and no manual keyboard height.
+- Predefined shortcut packs (Shell, Tmux, Vim, Claude) are defined in `ShortcutPackCatalog`. Enabled packs open from the row's menu, which sends one shortcut; a star in the pack settings adds a shortcut to the favorites in the row.
+- Voice input via on-device WhisperKit speech-to-text (not cloud-based). `DictationComposeModel` owns all dictation state; `WhisperService` only records and transcribes. `DictationBar` is hosted over the key row, so dictation never resizes the PTY.
+- Links from remote output are untrusted: only a URL from `TerminalLinkValidator` may open, always after a confirmation, in the default browser.

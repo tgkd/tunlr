@@ -140,6 +140,9 @@ struct TerminalScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
             dictation.cancel()
         }
+        .onDisappear {
+            dictation.cancel()
+        }
         .task {
             await observeConnectionState()
         }
