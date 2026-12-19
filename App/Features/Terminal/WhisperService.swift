@@ -28,17 +28,6 @@ enum WhisperModelSize: String, CaseIterable, Sendable {
     }
 }
 
-enum WhisperServiceState: Sendable, Equatable {
-    case idle
-    case preparing
-    case downloading
-    case recording
-    case transcribing
-    case noSpeech
-    case permissionDenied
-    case error(String)
-}
-
 enum WhisperTranscriptionResult: Sendable {
     case transcription(String)
     case noSpeech
@@ -63,7 +52,7 @@ final class AudioLevelBox: @unchecked Sendable {
     }
 }
 
-actor WhisperService {
+actor WhisperService: DictationRecorder {
     private let levelBox = AudioLevelBox()
 
     nonisolated var currentLevel: Float { levelBox.value }
@@ -74,11 +63,7 @@ actor WhisperService {
     private var audioFilePath: URL?
     private var audioFile: AVAudioFile?
 
-    private(set) var state: WhisperServiceState = .idle
-
     private var loadedModelSize: WhisperModelSize?
-
-    var isModelReady: Bool { whisperKit != nil }
 
     nonisolated func isModelCached(for size: WhisperModelSize? = nil) -> Bool {
         let modelSize = size ?? .stored
@@ -123,47 +108,40 @@ actor WhisperService {
     }
 
     func ensureModelReady() async throws {
-        if whisperKit != nil, loadedModelSize == WhisperModelSize.stored { return }
-
-        if let inFlight = modelLoadTask {
-            try await inFlight.value
-            return
+        while whisperKit == nil || loadedModelSize != WhisperModelSize.stored {
+            if let inFlight = modelLoadTask {
+                try await inFlight.value
+            } else {
+                let task = Task { try await loadModel() }
+                modelLoadTask = task
+                try await task.value
+            }
         }
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            try await self.loadModel()
-        }
-        modelLoadTask = task
-        defer { modelLoadTask = nil }
-        try await task.value
     }
 
     private func loadModel() async throws {
+        defer { modelLoadTask = nil }
         let desired = WhisperModelSize.stored
         whisperKit = nil
         loadedModelSize = nil
-        state = .downloading
-        do {
-            let kit = try await WhisperKit(model: desired.rawValue)
-            whisperKit = kit
-            loadedModelSize = desired
-            state = .idle
-        } catch {
-            state = .idle
-            throw error
-        }
+        whisperKit = try await WhisperKit(model: desired.rawValue)
+        loadedModelSize = desired
     }
 
     func startRecording() async throws {
-        guard state != .recording else { return }
+        guard audioEngine == nil else { return }
 
         try await ensureModelReady()
-        guard state != .recording else { return }
+        guard audioEngine == nil else { return }
 
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: .duckOthers)
         try session.setActive(true)
+        defer {
+            if audioEngine == nil {
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
@@ -220,47 +198,39 @@ actor WhisperService {
         self.audioEngine = engine
         self.audioFilePath = filePath
         self.audioFile = file
-        state = .recording
     }
 
-    func stopAndTranscribe() async -> WhisperTranscriptionResult {
-        guard state == .recording else {
-            return .error("Not recording")
-        }
-
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
+    private func stopRecording() {
+        guard let engine = audioEngine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
         audioEngine = nil
         audioFile = nil
         levelBox.value = 0
 
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
 
-        state = .transcribing
-
-        guard let filePath = audioFilePath else {
-            state = .idle
-            return .error("No audio recorded")
+    func stopAndTranscribe() async -> WhisperTranscriptionResult {
+        guard audioEngine != nil else { return .error("Not recording") }
+        stopRecording()
+        guard let filePath = audioFilePath else { return .error("No audio recorded") }
+        audioFilePath = nil
+        defer {
+            if audioFilePath == nil { try? FileManager.default.removeItem(at: filePath) }
         }
-
-        guard let whisperKit else {
-            state = .idle
-            return .error("Model not loaded")
-        }
+        guard let whisperKit else { return .error("Model not loaded") }
 
         do {
             let audioPath = filePath.path()
             let results = try await whisperKit.transcribe(audioPath: audioPath)
             let joined = results.map { $0.text }.joined(separator: " ")
             let text = Self.strippingNonSpeechMarkers(joined)
-            state = .idle
-
             if text.isEmpty {
                 return .noSpeech
             }
             return .transcription(text)
         } catch {
-            state = .error(error.localizedDescription)
             return .error(error.localizedDescription)
         }
     }
@@ -278,17 +248,10 @@ actor WhisperService {
     }
 
     func cancel() {
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
-        audioEngine = nil
-        audioFile = nil
-        levelBox.value = 0
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-
+        stopRecording()
         if let path = audioFilePath {
             try? FileManager.default.removeItem(at: path)
         }
         audioFilePath = nil
-        state = .idle
     }
 }
