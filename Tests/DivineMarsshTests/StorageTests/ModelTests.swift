@@ -159,6 +159,13 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(decoded.sessionAttach, .always(backend: .agterm, name: "main"))
     }
 
+    func testAppearanceWithLegacyToolbarSizeKeepsCustomSettings() throws {
+        let data = Data(#"{"toolbarSize":"large","fontSize":19,"toolbarButtons":["alt","arrowLeft"]}"#.utf8)
+        let decoded = try decoder.decode(TerminalAppearance.self, from: data)
+        XCTAssertEqual(decoded.fontSize, 19)
+        XCTAssertEqual(decoded.toolbarButtons, [.alt, .arrowLeft])
+    }
+
     // MARK: - Sendable conformance (compile-time check)
 
     func testModelsSendable() {

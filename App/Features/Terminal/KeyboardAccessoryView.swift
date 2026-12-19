@@ -28,50 +28,6 @@ struct KeyMapping: Sendable {
     }
 }
 
-// MARK: - Panel Model
-
-struct ToolbarPanel: Sendable {
-    let id: String
-    let title: String
-    let icon: String
-    let items: [ToolbarItem]
-
-    enum ToolbarItem: Sendable {
-        case toolbarButton(ToolbarButtonKind)
-        case shortcut(Shortcut)
-
-        var label: String {
-            switch self {
-            case .toolbarButton(let kind): return kind.displayTitle
-            case .shortcut(let s): return s.shortcutDisplay.isEmpty ? s.label : s.shortcutDisplay
-            }
-        }
-
-        var bytes: [UInt8]? {
-            switch self {
-            case .toolbarButton(let kind): return kind.bytes
-            case .shortcut(let s): return s.bytes
-            }
-        }
-
-        var isModifier: Bool {
-            switch self {
-            case .toolbarButton(let kind): return kind.isModifier
-            case .shortcut: return false
-            }
-        }
-
-        var isRepeatable: Bool {
-            switch self {
-            case .toolbarButton(let kind): return kind.isRepeatable
-            case .shortcut: return false
-            }
-        }
-    }
-}
-
-// MARK: - Accessory View
-
 enum ModifierLatch: Sendable {
     case off
     case oneShot
@@ -88,42 +44,48 @@ enum ModifierLatch: Sendable {
     }
 }
 
+private final class KeyScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        true
+    }
+}
+
 @MainActor
 final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
     weak var terminalView: TerminalView?
     var onMicrophoneTapped: (() -> Void)?
 
-    var size: ToolbarSize = .regular {
-        didSet {
-            guard oldValue != size else { return }
-            rebuildAll()
-            rebuildFixedTrailing()
-            invalidateIntrinsicContentSize()
-            setNeedsLayout()
-        }
-    }
-
-    var showMicButton: Bool = false {
+    var showMicButton = false {
         didSet {
             guard oldValue != showMicButton else { return }
-            rebuildFixedTrailing()
+            micButton.isHidden = !showMicButton
             setNeedsLayout()
         }
     }
 
-    var panels: [ToolbarPanel] = [] {
-        didSet { rebuildAll() }
+    var isKeyboardDocked = false {
+        didSet {
+            if oldValue != isKeyboardDocked { updateKeyboardButton() }
+        }
     }
 
-    private var selectedPanelIndex: Int = 0
-    private var panelPickerButton = UIButton(type: .system)
-    private var scrollView = UIScrollView()
+    var isCovered = false {
+        didSet {
+            controls.isHidden = isCovered
+            isUserInteractionEnabled = !isCovered
+            if isCovered { cancelRepeat() }
+        }
+    }
+
+    private let controls = UIView()
+    private let scrollView = KeyScrollView()
+    private let menuButton = UIButton(type: .system)
+    private let micButton = UIButton(type: .system)
+    private let keyboardButton = UIButton(type: .system)
+    private var pinnedButtons: [UIButton] = []
     private var actionButtons: [UIButton] = []
-    private var actionItems: [UIButton: ToolbarPanel.ToolbarItem] = [:]
     private var ctrlButton: UIButton?
     private var altButton: UIButton?
-    private var micButton: UIButton?
-    private var trailingButtons: [UIButton] = []
     private var repeatTask: Task<Void, Never>?
 
     var controlLatch: ModifierLatch = .off {
@@ -142,32 +104,39 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         }
     }
 
-    var isMicActive: Bool = false {
-        didSet { applyMicStyle() }
-    }
-
     var enableInputClicksWhenVisible: Bool { true }
 
     private var textColor: UIColor = .label
     private let gap: CGFloat = 6
-    private let sidePadding: CGFloat = 6
-    private var isPad: Bool { traitCollection.userInterfaceIdiom == .pad }
-    private var keyHeight: CGFloat { size.keyHeight(isPad: isPad) }
-    private var glyphTarget: CGFloat { size.glyphTarget(isPad: isPad) }
-
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: size.rowHeight(isPad: isPad))
+    private var metrics: ToolbarMetrics {
+        ToolbarMetrics.metrics(isPad: traitCollection.userInterfaceIdiom == .pad)
     }
 
-    override func sizeThatFits(_ proposed: CGSize) -> CGSize {
-        CGSize(width: proposed.width, height: size.rowHeight(isPad: isPad))
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: metrics.rowHeight)
     }
 
     init(frame: CGRect, terminalView: TerminalView) {
         self.terminalView = terminalView
-        super.init(frame: frame, inputViewStyle: .keyboard)
-        allowsSelfSizing = true
-        setupSubviews()
+        super.init(frame: frame, inputViewStyle: .default)
+        addSubview(controls)
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.delaysContentTouches = false
+        controls.addSubview(scrollView)
+
+        menuButton.showsMenuAsPrimaryAction = true
+        menuButton.accessibilityLabel = "Shortcuts"
+        menuButton.isHidden = true
+        controls.addSubview(menuButton)
+        micButton.accessibilityLabel = "Dictate"
+        micButton.isHidden = true
+        micButton.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
+        controls.addSubview(micButton)
+        keyboardButton.addTarget(self, action: #selector(toggleKeyboard), for: .touchUpInside)
+        controls.addSubview(keyboardButton)
+        updateKeyboardButton()
 
         NotificationCenter.default.addObserver(
             self,
@@ -188,206 +157,148 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         fatalError("init(coder:) is not supported")
     }
 
-    private func setupSubviews() {
-        panelPickerButton.configuration = glyphConfiguration(image: nil, tint: .systemBlue)
-        panelPickerButton.showsMenuAsPrimaryAction = true
-        addSubview(panelPickerButton)
+    func configure(from appearance: TerminalAppearance, textColor: UIColor) {
+        self.textColor = textColor
+        cancelRepeat()
+        for button in pinnedButtons + actionButtons { button.removeFromSuperview() }
+        pinnedButtons.removeAll()
+        actionButtons.removeAll()
+        ctrlButton = nil
+        altButton = nil
 
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.alwaysBounceHorizontal = true
-        addSubview(scrollView)
+        for kind in appearance.toolbarButtons {
+            let button = makeKeyCap(title: kind.displayTitle)
+            button.accessibilityLabel = kind.settingsLabel
+            button.addAction(UIAction { [weak self] _ in
+                self?.press(kind)
+            }, for: kind.isRepeatable ? .touchDown : .touchUpInside)
+            if kind.isRepeatable {
+                button.addTarget(
+                    self,
+                    action: #selector(cancelRepeat),
+                    for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+                )
+            }
+            if kind.isModifier {
+                if kind == .ctrl { ctrlButton = button } else { altButton = button }
+                pinnedButtons.append(button)
+                controls.addSubview(button)
+            } else {
+                actionButtons.append(button)
+                scrollView.addSubview(button)
+            }
+        }
+        for shortcut in appearance.favoriteShortcuts {
+            let title = shortcut.shortcutDisplay.isEmpty ? shortcut.label : shortcut.shortcutDisplay
+            let button = makeKeyCap(title: title)
+            button.accessibilityLabel = shortcut.label
+            button.addAction(shortcutAction(shortcut), for: .touchUpInside)
+            actionButtons.append(button)
+            scrollView.addSubview(button)
+        }
 
-        rebuildFixedTrailing()
+        if ctrlButton == nil { controlLatch = .off }
+        if altButton == nil { metaLatch = .off }
+        applyLatchStyle(to: ctrlButton, latch: controlLatch)
+        applyLatchStyle(to: altButton, latch: metaLatch)
+        menuButton.configuration = glyphConfiguration("square.grid.2x2")
+        menuButton.menu = makeMenu(from: appearance)
+        menuButton.isHidden = menuButton.menu == nil
+        micButton.configuration = glyphConfiguration("mic")
+        updateKeyboardButton()
+        setNeedsLayout()
     }
 
-    private func glyphConfiguration(image: UIImage?, tint: UIColor) -> UIButton.Configuration {
+    private func shortcutAction(_ shortcut: Shortcut) -> UIAction {
+        let action = UIAction(title: shortcut.label, image: UIImage(systemName: shortcut.icon)) { [weak self] _ in
+            UIDevice.current.playInputClick()
+            self?.terminalView?.send(shortcut.bytes)
+        }
+        action.subtitle = shortcut.shortcutDisplay
+        return action
+    }
+
+    private func makeMenu(from appearance: TerminalAppearance) -> UIMenu? {
+        let packs = appearance.enabledShortcutPacks.filter {
+            $0 != .favorites && !appearance.shortcuts(for: $0).isEmpty
+        }
+        guard !packs.isEmpty else { return nil }
+        var children: [UIMenuElement] = []
+        for pack in packs {
+            let actions = appearance.shortcuts(for: pack).map { shortcutAction($0) }
+            if packs.count == 1 { return UIMenu(children: actions) }
+            children.append(UIMenu(title: pack.displayName, image: UIImage(systemName: pack.icon), children: actions))
+        }
+        return UIMenu(children: children)
+    }
+
+    private func glyphConfiguration(_ symbol: String) -> UIButton.Configuration {
         var cfg = UIButton.Configuration.plain()
-        cfg.image = image
-        cfg.baseForegroundColor = tint
+        cfg.image = UIImage(systemName: symbol)
+        cfg.baseForegroundColor = textColor
         cfg.contentInsets = .zero
         cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-            pointSize: size.glyphPointSize(isPad: isPad),
+            pointSize: metrics.glyphPointSize,
             weight: .regular
         )
         return cfg
     }
 
-    private func keyConfiguration(title: String, background: UIColor?) -> UIButton.Configuration {
+    private func updateKeyboardButton() {
+        keyboardButton.configuration = glyphConfiguration(isKeyboardDocked ? "keyboard.chevron.compact.down" : "keyboard")
+        keyboardButton.accessibilityLabel = isKeyboardDocked ? "Hide keyboard" : "Show keyboard"
+    }
+
+    private func makeKeyCap(title: String) -> UIButton {
         var cfg = UIButton.Configuration.gray()
         cfg.baseForegroundColor = textColor
-        cfg.baseBackgroundColor = background
         cfg.cornerStyle = .fixed
-        cfg.background.cornerRadius = size.keyCornerRadius(isPad: isPad)
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 15, bottom: 0, trailing: 15)
+        cfg.background.cornerRadius = metrics.keyCornerRadius
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
         var attributes = AttributeContainer()
-        attributes.font = .systemFont(ofSize: size.keyFontSize(isPad: isPad), weight: .regular)
+        attributes.font = .systemFont(ofSize: metrics.keyFontSize, weight: .regular)
         cfg.attributedTitle = AttributedString(title, attributes: attributes)
-        return cfg
-    }
-
-    private func rebuildFixedTrailing() {
-        for btn in trailingButtons { btn.removeFromSuperview() }
-        trailingButtons.removeAll()
-        micButton = nil
-
-        if showMicButton {
-            let micBtn = UIButton(type: .system)
-            micBtn.addTarget(self, action: #selector(micTapped), for: .touchUpInside)
-            micButton = micBtn
-            trailingButtons.append(micBtn)
-            addSubview(micBtn)
-            applyMicStyle()
-        }
-
-        let hideBtn = UIButton(type: .system)
-        hideBtn.configuration = glyphConfiguration(
-            image: UIImage(systemName: "keyboard.chevron.compact.down"),
-            tint: textColor
-        )
-        hideBtn.addTarget(self, action: #selector(hideKeyboard), for: .touchUpInside)
-        trailingButtons.append(hideBtn)
-        addSubview(hideBtn)
-    }
-
-    private func applyMicStyle() {
-        micButton?.configuration = glyphConfiguration(
-            image: UIImage(systemName: isMicActive ? "mic.fill" : "mic"),
-            tint: isMicActive ? .systemRed : textColor
-        )
+        let button = UIButton(type: .system)
+        button.configuration = cfg
+        return button
     }
 
     private func applyLatchStyle(to button: UIButton?, latch: ModifierLatch) {
-        guard let button, let title = button.configuration?.title
-            ?? button.configuration?.attributedTitle.map({ String($0.characters) }) else { return }
-        button.isSelected = latch.isActive
+        button?.isSelected = latch.isActive
         let background: UIColor? = switch latch {
         case .off: nil
         case .oneShot: UIColor.tintColor.withAlphaComponent(0.45)
         case .locked: UIColor.tintColor
         }
-        button.configuration = keyConfiguration(title: title, background: background)
-    }
-
-    private func rebuildAll() {
-        if selectedPanelIndex >= panels.count {
-            selectedPanelIndex = 0
-        }
-        updatePanelPickerMenu()
-        rebuildActionButtons()
-    }
-
-    private func updatePanelPickerMenu() {
-        guard !panels.isEmpty else {
-            panelPickerButton.configuration = glyphConfiguration(image: nil, tint: .systemBlue)
-            panelPickerButton.menu = nil
-            return
-        }
-
-        let current = panels[selectedPanelIndex]
-        panelPickerButton.configuration = glyphConfiguration(
-            image: UIImage(systemName: current.icon),
-            tint: .systemBlue
-        )
-
-        let actions = panels.enumerated().map { idx, panel in
-            UIAction(
-                title: panel.title,
-                image: UIImage(systemName: panel.icon),
-                state: idx == selectedPanelIndex ? .on : .off
-            ) { [weak self] _ in
-                self?.selectPanel(idx)
-            }
-        }
-        panelPickerButton.menu = UIMenu(children: actions)
-    }
-
-    private func selectPanel(_ index: Int) {
-        guard index < panels.count, index != selectedPanelIndex else { return }
-        selectedPanelIndex = index
-        updatePanelPickerMenu()
-        rebuildActionButtons()
-    }
-
-    private func rebuildActionButtons() {
-        cancelRepeat()
-        for btn in actionButtons { btn.removeFromSuperview() }
-        actionButtons.removeAll()
-        actionItems.removeAll()
-        ctrlButton = nil
-        altButton = nil
-
-        guard !panels.isEmpty else {
-            setNeedsLayout()
-            return
-        }
-
-        for item in panels[selectedPanelIndex].items {
-            let btn = makeKeyCap(title: item.label)
-            actionItems[btn] = item
-            if case .toolbarButton(.ctrl) = item { ctrlButton = btn }
-            if case .toolbarButton(.alt) = item { altButton = btn }
-            actionButtons.append(btn)
-            scrollView.addSubview(btn)
-        }
-
-        applyLatchStyle(to: ctrlButton, latch: controlLatch)
-        applyLatchStyle(to: altButton, latch: metaLatch)
-
-        setNeedsLayout()
-        scrollView.contentOffset = .zero
-    }
-
-    private func makeKeyCap(title: String) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.configuration = keyConfiguration(title: title, background: nil)
-        btn.addTarget(self, action: #selector(actionButtonTapped(_:)), for: .touchDown)
-        btn.addTarget(
-            self,
-            action: #selector(actionButtonReleased),
-            for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
-        )
-        return btn
+        button?.configuration?.baseBackgroundColor = background
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let capHeight = min(keyHeight, frame.height - 4)
-        guard capHeight > 0 else { return }
-
-        let capY = (frame.height - capHeight) / 2
-        let glyphY = (frame.height - glyphTarget) / 2
-        let trailingWidth = CGFloat(trailingButtons.count) * (glyphTarget + gap)
-
-        panelPickerButton.frame = CGRect(x: sidePadding, y: glyphY, width: glyphTarget, height: glyphTarget)
-        panelPickerButton.isHidden = panels.count <= 1
-
-        let scrollLeading = panels.count <= 1 ? sidePadding : sidePadding + glyphTarget + gap
-        let scrollTrailing = frame.width - trailingWidth - sidePadding
-        scrollView.frame = CGRect(
-            x: scrollLeading,
-            y: 0,
-            width: max(0, scrollTrailing - scrollLeading),
-            height: frame.height
-        )
-
-        if actionButtons.isEmpty {
-            scrollView.contentSize = .zero
-        } else {
-            var x: CGFloat = 0
-            for btn in actionButtons {
-                let width = max(btn.intrinsicContentSize.width, glyphTarget)
-                btn.frame = CGRect(x: x, y: capY, width: width, height: capHeight)
-                x += width + gap
-            }
-            scrollView.contentSize = CGSize(width: x - gap, height: frame.height)
+        controls.frame = bounds
+        let target = metrics.glyphTarget
+        let glyphY = (bounds.height - target) / 2
+        let capY = (bounds.height - metrics.keyHeight) / 2
+        var trailing = bounds.width
+        for button in [keyboardButton, micButton, menuButton] where !button.isHidden {
+            trailing -= target
+            button.frame = CGRect(x: trailing, y: glyphY, width: target, height: target)
         }
 
-        var tx = frame.width - trailingWidth
-        for btn in trailingButtons {
-            btn.frame = CGRect(x: tx, y: glyphY, width: glyphTarget, height: glyphTarget)
-            tx += glyphTarget + gap
+        var leading = gap
+        for button in pinnedButtons {
+            let width = max(button.intrinsicContentSize.width, target)
+            button.frame = CGRect(x: leading, y: capY, width: width, height: metrics.keyHeight)
+            leading += width + gap
         }
+        scrollView.frame = CGRect(x: leading, y: 0, width: max(0, trailing - leading), height: bounds.height)
+        var x: CGFloat = 0
+        for button in actionButtons {
+            let width = max(button.intrinsicContentSize.width, target)
+            button.frame = CGRect(x: x, y: capY, width: width, height: metrics.keyHeight)
+            x += width + gap
+        }
+        scrollView.contentSize = CGSize(width: max(0, x - gap), height: bounds.height)
     }
 
     @objc private func controlModifierWasReset(_ notification: Notification) {
@@ -406,23 +317,16 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         }
     }
 
-    @objc private func actionButtonTapped(_ sender: UIButton) {
+    private func press(_ kind: ToolbarButtonKind) {
         UIDevice.current.playInputClick()
-        guard let item = actionItems[sender] else { return }
-        if case .toolbarButton(.ctrl) = item {
+        if kind == .ctrl {
             controlLatch = controlLatch.next
-        } else if case .toolbarButton(.alt) = item {
+        } else if kind == .alt {
             metaLatch = metaLatch.next
-        } else if let bytes = item.bytes {
+        } else if let bytes = kind.bytes {
             terminalView?.send(bytes)
-            if item.isRepeatable {
-                startRepeat(bytes: bytes)
-            }
+            if kind.isRepeatable { startRepeat(bytes: bytes) }
         }
-    }
-
-    @objc private func actionButtonReleased() {
-        cancelRepeat()
     }
 
     private func startRepeat(bytes: [UInt8]) {
@@ -437,7 +341,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         }
     }
 
-    private func cancelRepeat() {
+    @objc private func cancelRepeat() {
         repeatTask?.cancel()
         repeatTask = nil
     }
@@ -447,28 +351,12 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         onMicrophoneTapped?()
     }
 
-    @objc private func hideKeyboard() {
+    @objc private func toggleKeyboard() {
         UIDevice.current.playInputClick()
-        _ = terminalView?.resignFirstResponder()
-    }
-
-    func updateColors(textColor newTextColor: UIColor) {
-        textColor = newTextColor
-
-        for btn in actionButtons {
-            guard let title = btn.configuration?.attributedTitle.map({ String($0.characters) }) else { continue }
-            btn.configuration = keyConfiguration(title: title, background: nil)
-        }
-        applyLatchStyle(to: ctrlButton, latch: controlLatch)
-        applyLatchStyle(to: altButton, latch: metaLatch)
-
-        updatePanelPickerMenu()
-        applyMicStyle()
-        if let hideBtn = trailingButtons.last {
-            hideBtn.configuration = glyphConfiguration(
-                image: UIImage(systemName: "keyboard.chevron.compact.down"),
-                tint: newTextColor
-            )
+        if isKeyboardDocked {
+            _ = terminalView?.resignFirstResponder()
+        } else {
+            _ = terminalView?.becomeFirstResponder()
         }
     }
 }

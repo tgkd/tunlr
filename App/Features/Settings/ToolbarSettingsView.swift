@@ -23,15 +23,10 @@ struct KeyboardSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                Picker("Size", selection: binding(\.toolbarSize)) {
-                    ForEach(ToolbarSize.allCases, id: \.self) { size in
-                        Text(size.displayName).tag(size)
-                    }
-                }
             } header: {
                 Text("Toolbar")
             } footer: {
-                Text("Custom keys always appear as the first panel. Hold an arrow key to repeat it; tap Ctrl or Alt once for the next key only, twice to lock.")
+                Text("Keys and favorites appear in the bottom row. Ctrl and Alt stay pinned. Open shortcut packs from the row’s menu. Hold an arrow to repeat it. Tap Ctrl or Alt once for the next key or twice to lock.")
             }
 
             Section("Shortcut Packs") {
@@ -90,17 +85,6 @@ struct KeyboardSettingsView: View {
         }
         .navigationTitle("Keyboard")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func binding<T>(_ keyPath: WritableKeyPath<TerminalAppearance, T>) -> Binding<T> {
-        Binding(
-            get: { viewModel.appearance[keyPath: keyPath] },
-            set: { newValue in
-                var updated = viewModel.appearance
-                updated[keyPath: keyPath] = newValue
-                Task { await viewModel.update(updated) }
-            }
-        )
     }
 }
 
@@ -200,6 +184,7 @@ struct ShortcutPackEditView: View {
         List {
             Section {
                 ForEach(activeShortcuts) { shortcut in
+                    let isFavorite = viewModel.appearance.favoriteShortcuts.contains(shortcut)
                     HStack(spacing: 12) {
                         Image(systemName: shortcut.icon)
                             .frame(width: 24)
@@ -210,6 +195,21 @@ struct ShortcutPackEditView: View {
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        Button {
+                            var updated = viewModel.appearance
+                            if isFavorite {
+                                updated.favoriteShortcuts.removeAll { $0 == shortcut }
+                            } else {
+                                updated.favoriteShortcuts.append(shortcut)
+                            }
+                            Task { await viewModel.update(updated) }
+                        } label: {
+                            Image(systemName: isFavorite ? "star.fill" : "star")
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(isFavorite ? "Remove from favorites" : "Add to favorites")
                     }
                 }
                 .onMove { from, to in

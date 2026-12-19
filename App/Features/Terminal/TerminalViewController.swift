@@ -63,6 +63,7 @@ final class TerminalViewController: UIViewController {
             terminalView: terminalView
         )
         accessory.translatesAutoresizingMaskIntoConstraints = false
+        accessory.showMicButton = voiceInputEnabled
         accessory.onMicrophoneTapped = { [weak self] in
             self?.dictation.micTapped()
         }
@@ -108,6 +109,7 @@ final class TerminalViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        toolbarAccessory?.isKeyboardDocked = isKeyboardDocked
         notifyTerminalSize()
     }
 
@@ -118,7 +120,7 @@ final class TerminalViewController: UIViewController {
 
         let isCovered = phase != .idle
         dictationHost?.view.isHidden = !isCovered
-        toolbarAccessory?.isHidden = isCovered
+        toolbarAccessory?.isCovered = isCovered
 
         if previous == .review, phase != .review, isKeyboardDocked, !terminalView.isFirstResponder {
             _ = terminalView.becomeFirstResponder()
@@ -180,11 +182,8 @@ final class TerminalViewController: UIViewController {
             terminalView.metalBufferingMode = mode
         }
 
-        if let accessory = toolbarAccessory {
-            let txtColor: UIColor = theme.isDark ? .white : .black
-            accessory.updateColors(textColor: txtColor)
-            accessory.panels = Self.buildPanels(from: appearance)
-        }
+        toolbarAccessory?.backgroundColor = view.backgroundColor
+        toolbarAccessory?.configure(from: appearance, textColor: theme.isDark ? .white : .black)
     }
 
     func feedData(_ data: ArraySlice<UInt8>) {
@@ -209,10 +208,6 @@ final class TerminalViewController: UIViewController {
         terminalView?.send(Array(text.utf8))
     }
 
-    func setMicActive(_ active: Bool) {
-        toolbarAccessory?.isMicActive = active
-    }
-
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         for press in presses {
             guard let key = press.key else { continue }
@@ -226,26 +221,6 @@ final class TerminalViewController: UIViewController {
             }
         }
         super.pressesBegan(presses, with: event)
-    }
-
-    static func buildPanels(from appearance: TerminalAppearance) -> [ToolbarPanel] {
-        var panels: [ToolbarPanel] = []
-
-        let customItems = appearance.toolbarButtons.map { ToolbarPanel.ToolbarItem.toolbarButton($0) }
-        panels.append(ToolbarPanel(id: "custom", title: "Keys", icon: "keyboard", items: customItems))
-
-        if !appearance.favoriteShortcuts.isEmpty {
-            let favItems = appearance.favoriteShortcuts.map { ToolbarPanel.ToolbarItem.shortcut($0) }
-            panels.append(ToolbarPanel(id: "favorites", title: "Favs", icon: "star", items: favItems))
-        }
-
-        for packID in appearance.enabledShortcutPacks where packID != .favorites {
-            let shortcuts = appearance.shortcuts(for: packID)
-            let items = shortcuts.map { ToolbarPanel.ToolbarItem.shortcut($0) }
-            panels.append(ToolbarPanel(id: packID.rawValue, title: packID.displayName, icon: packID.icon, items: items))
-        }
-
-        return panels
     }
 }
 
