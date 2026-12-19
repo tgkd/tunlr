@@ -83,7 +83,7 @@
 <body>
     <div class="terminal">
         <h1># Privacy Policy</h1>
-        <p class="meta">Effective 2026-04-12</p>
+        <p class="meta">Effective 2026-12-19</p>
 
         <p>This privacy policy applies to the tunlr app for iOS, created by Pavel Trofimov.</p>
 
@@ -92,13 +92,13 @@
         <p>SSH connection profiles, appearance preferences, and known host keys are stored locally. SSH private keys and passwords are stored in the iOS Keychain with biometric protection.</p>
 
         <h2>## Voice Input</h2>
-        <p>Voice input uses on-device speech recognition (WhisperKit). Audio is processed entirely on your device and is never transmitted to any server.</p>
+        <p>Voice input uses on-device speech recognition (WhisperKit). Audio is processed entirely on your device and is never transmitted to any server. If you turn voice input on, the app downloads the speech recognition model from Hugging Face.</p>
 
         <h2>## Network Access</h2>
-        <p>The app connects only to SSH servers that you explicitly configure. It does not contact any other servers, analytics endpoints, or third-party services.</p>
+        <p>The app connects to the SSH servers that you explicitly configure. The only other connection is the download of the speech recognition model from Hugging Face (huggingface.co) when you use voice input. The download does not include your audio, text, connection profiles, keys, or passwords. As with any download, Hugging Face can see your IP address.</p>
 
         <h2>## Third-Party Services</h2>
-        <p>The app does not use any third-party analytics, advertising, or tracking services.</p>
+        <p>The app does not use any third-party analytics, advertising, or tracking services. Model downloads are subject to the <a href="https://huggingface.co/privacy">Hugging Face privacy policy</a>.</p>
 
         <h2>## Children</h2>
         <p>The app does not collect any personal information from anyone, including children under the age of 13.</p>
