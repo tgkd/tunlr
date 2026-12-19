@@ -2,50 +2,49 @@ import SwiftUI
 
 struct SpeechComposeBar: View {
     let model: DictationComposeModel
-    let metrics: ToolbarMetrics
 
     var body: some View {
-        VStack(spacing: 10) {
-            TextField("Transcript", text: Binding(get: { model.draft }, set: model.updateDraft), axis: .vertical)
-                .font(.system(size: 15, design: .monospaced))
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .lineLimit(1...4)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.primary.opacity(0.25), lineWidth: 1)
-                )
+        HStack(alignment: .bottom, spacing: 8) {
+            Button(action: model.cancel) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .medium))
+                    .dictationTarget()
+            }
+            .accessibilityLabel("Discard transcript")
+            .dictationGlass(in: Circle())
 
-            HStack(spacing: 8) {
-                Button(action: model.cancel) {
-                    Image(systemName: "xmark")
-                        .frame(width: metrics.glyphTarget, height: metrics.glyphTarget)
-                }
-                .accessibilityLabel("Discard transcript")
-                .voiceBarButton()
-                .buttonBorderShape(.circle)
-
-                Spacer(minLength: 8)
+            HStack(alignment: .bottom, spacing: 0) {
+                TextField("Transcript", text: Binding(get: { model.draft }, set: model.updateDraft), axis: .vertical)
+                    .font(.system(size: 15, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .lineLimit(1...6)
+                    .padding(.leading, 16)
+                    .padding(.vertical, 12)
 
                 Button(action: model.insert) {
-                    Text("Insert").frame(minWidth: metrics.glyphTarget)
+                    Text("Insert")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .dictationTarget()
                 }
-                .voiceBarButton()
                 .disabled(model.draft.isEmpty)
+
                 Button(action: model.run) {
-                    Text("Run").frame(minWidth: metrics.glyphTarget)
+                    Text("Run")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background(Color.accentColor, in: Capsule())
+                        .padding(.trailing, 6)
+                        .dictationTarget()
                 }
-                .voiceBarProminentButton(tint: .green)
                 .disabled(model.draft.isEmpty)
             }
-            .lineLimit(1)
+            .dictationGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .padding(12)
-        .frame(minHeight: metrics.rowHeight)
-        .voiceBarGlass(in: RoundedRectangle(cornerRadius: 22))
+        .frame(maxWidth: 560)
     }
 }
 
@@ -59,48 +58,18 @@ struct LevelMeter: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(Array(history.enumerated()), id: \.offset) { _, value in
                 Capsule()
                     .fill(Color.primary)
-                    .frame(width: 3, height: 3 + CGFloat(min(1, value / scale)) * 19)
+                    .frame(width: 3, height: 3 + CGFloat(min(1, value / scale)) * 17)
             }
         }
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
-        .frame(height: 22)
-        .clipped()
+        .frame(height: 20)
+        .accessibilityHidden(true)
         .onChange(of: level) { _, newValue in
             history.removeFirst()
             history.append(newValue)
-        }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func voiceBarGlass(in shape: some Shape) -> some View {
-        if #available(iOS 26.0, *) {
-            glassEffect(.regular, in: shape)
-        } else {
-            background(.ultraThinMaterial, in: shape)
-        }
-    }
-
-    @ViewBuilder
-    func voiceBarButton() -> some View {
-        if #available(iOS 26.0, *) {
-            buttonStyle(.glass)
-        } else {
-            buttonStyle(.bordered)
-        }
-    }
-
-    @ViewBuilder
-    func voiceBarProminentButton(tint: Color) -> some View {
-        if #available(iOS 26.0, *) {
-            buttonStyle(.glassProminent).tint(tint)
-        } else {
-            buttonStyle(.borderedProminent).tint(tint)
         }
     }
 }

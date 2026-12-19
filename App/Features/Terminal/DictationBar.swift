@@ -3,68 +3,102 @@ import SwiftUI
 struct DictationBar: View {
     let model: DictationComposeModel
 
-    private var metrics: ToolbarMetrics {
-        .metrics(isPad: UIDevice.current.userInterfaceIdiom == .pad)
+    private var rowHeight: CGFloat {
+        ToolbarMetrics.metrics(isPad: UIDevice.current.userInterfaceIdiom == .pad).rowHeight
     }
 
     var body: some View {
+        content
+            .buttonStyle(.plain)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity, minHeight: rowHeight)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch model.phase {
         case .idle:
             EmptyView()
-        case .capture(let capture):
-            row {
-                CaptureStatus(capture: capture, level: model.level)
+        case .capture(.recording):
+            pill {
                 cancelButton("Cancel dictation")
-                if capture == .recording {
-                    Button(action: model.stopRecording) {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: metrics.glyphPointSize * 1.8))
-                            .foregroundStyle(.red)
-                            .frame(width: metrics.glyphTarget, height: metrics.glyphTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Stop dictation")
+                LevelMeter(level: model.level)
+                RecordingTimer()
+                Button(action: model.stopRecording) {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.system(size: 30))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .red)
+                        .dictationTarget()
                 }
+                .accessibilityLabel("Stop dictation")
+            }
+        case .capture(.transcribing):
+            pill {
+                cancelButton("Cancel dictation")
+                progress("Transcribing…")
             }
         case .review:
-            SpeechComposeBar(model: model, metrics: metrics)
+            SpeechComposeBar(model: model)
         case .message(let message):
-            row {
-                if message.showsProgress { ProgressView() }
-                Text(message.text)
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            pill {
+                cancelButton("Dismiss")
+                if message.showsProgress {
+                    progress(message.text)
+                } else {
+                    Text(message.text)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                        .padding(.trailing, message.action == nil ? 16 : 0)
+                }
                 if let action = message.action {
                     Button(action: model.performMessageAction) {
                         Text(action == .retry ? "Try Again" : "Open Settings")
-                            .font(.subheadline.bold())
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
-                            .frame(minWidth: metrics.glyphTarget, minHeight: metrics.glyphTarget)
-                            .contentShape(Rectangle())
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .dictationTarget()
                     }
                     .layoutPriority(1)
                 }
-                cancelButton("Dismiss")
             }
         }
     }
 
-    private func row(@ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 8, content: content)
+    private func pill(@ViewBuilder content: () -> some View) -> some View {
+        HStack(spacing: 4, content: content)
+            .dictationGlass(in: Capsule())
+            .frame(maxWidth: 420)
+    }
+
+    private func progress(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                if model.isFirstTranscription {
+                    Text("The first dictation can take some time")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             .lineLimit(1)
-            .buttonStyle(.plain)
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
-            .frame(maxWidth: .infinity)
-            .frame(height: metrics.rowHeight)
+            .minimumScaleFactor(0.8)
+        }
+        .padding(.trailing, 18)
+        .accessibilityElement(children: .combine)
     }
 
     private func cancelButton(_ label: LocalizedStringKey) -> some View {
         Button(action: model.cancel) {
             Image(systemName: "xmark")
-                .font(.system(size: metrics.glyphPointSize))
-                .frame(width: metrics.glyphTarget, height: metrics.glyphTarget)
-                .contentShape(Rectangle())
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .dictationTarget()
         }
         .accessibilityLabel(Text(label))
     }
@@ -79,25 +113,30 @@ struct DictationBar: View {
     }
 }
 
-private struct CaptureStatus: View {
-    let capture: DictationCapture
-    let level: Float
+private struct RecordingTimer: View {
     @State private var started = Date()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(capture == .recording ? "Dictating…" : "Transcribing…")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(started, style: .timer)
-                .font(.system(size: 17, design: .monospaced))
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        if capture == .recording {
-            LevelMeter(level: level)
+        Text(started, style: .timer)
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .padding(.leading, 8)
+    }
+}
+
+extension View {
+    func dictationTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    func dictationGlass(in shape: some Shape) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffect(.regular, in: shape)
         } else {
-            Spacer(minLength: 0)
-            ProgressView()
+            background(.regularMaterial, in: shape)
         }
     }
 }

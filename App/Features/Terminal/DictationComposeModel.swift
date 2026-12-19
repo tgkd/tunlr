@@ -42,6 +42,7 @@ final class DictationComposeModel {
     private(set) var phase: DictationPhase = .idle
     private(set) var draft = ""
     private(set) var level: Float = 0
+    private(set) var isFirstTranscription = true
 
     @ObservationIgnored private let send: @MainActor (Data) async -> Void
 
@@ -135,6 +136,7 @@ final class DictationComposeModel {
         enqueue { [self] id in
             guard operation == id else { return }
             let result = await recorder.stopAndTranscribe()
+            isFirstTranscription = false
             guard operation == id else { return }
             switch result {
             case .transcription(let text):
