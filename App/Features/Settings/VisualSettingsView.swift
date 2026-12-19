@@ -29,7 +29,7 @@ struct VisualSettingsView: View {
             Stepper(
                 "Size: \(Int(viewModel.appearance.fontSize))",
                 value: binding(\.fontSize),
-                in: 8...24,
+                in: TerminalAppearance.fontSizeRange,
                 step: 1
             )
 

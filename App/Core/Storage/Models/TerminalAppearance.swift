@@ -18,6 +18,8 @@ struct TerminalAppearance: Codable, Sendable, Equatable {
     var preventDeviceSleepWhileConnected: Bool = false
     var allowRemoteClipboardWrite: Bool = false
 
+    static let fontSizeRange: ClosedRange<CGFloat> = 8...24
+
     func shortcuts(for packID: ShortcutPackID) -> [Shortcut] {
         customizedPacks[packID] ?? ShortcutPackCatalog.shortcuts(for: packID)
     }

@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import SwiftTerm
 
@@ -8,29 +9,32 @@ final class TerminalViewController: UIViewController {
 
     var onTitleChange: ((String) -> Void)?
     var onSizeChange: ((Int, Int) -> Void)?
-    var onMicrophoneTapped: (() -> Void)?
     var onTerminalEvent: ((TerminalEvent) -> Void)?
+    var onFontSizeCommit: ((CGFloat) -> Void)?
     var voiceInputEnabled: Bool = false {
         didSet {
             toolbarAccessory?.showMicButton = voiceInputEnabled
         }
     }
 
+    private let dictation: DictationComposeModel
+    private var dictationPhase: DictationPhase = .idle
+    private var dictationHost: UIHostingController<DictationBar>?
     private var currentAppearance: TerminalAppearance?
     private var toolbarAccessory: SimpleTerminalAccessory?
-    private var toolbarHeightConstraint: NSLayoutConstraint!
-    private var toolbarVisibleHeight: CGFloat {
-        let size = currentAppearance?.toolbarSize ?? .regular
-        return size.rowHeight(isPad: traitCollection.userInterfaceIdiom == .pad)
+    private var pinchZoom: TerminalPinchZoom?
+    private let jumpToBottomButton = JumpToBottomButton()
+    private var toolbarMetrics: ToolbarMetrics {
+        ToolbarMetrics.metrics(isPad: traitCollection.userInterfaceIdiom == .pad)
+    }
+    private var isKeyboardDocked: Bool {
+        view.keyboardLayoutGuide.layoutFrame.height > view.safeAreaInsets.bottom + 1
     }
 
-    init(dataSource: SSHTerminalDataSource) {
+    init(dataSource: SSHTerminalDataSource, dictation: DictationComposeModel) {
         self.dataSource = dataSource
+        self.dictation = dictation
         super.init(nibName: nil, bundle: nil)
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     @available(*, unavailable)
@@ -47,20 +51,33 @@ final class TerminalViewController: UIViewController {
         terminalView.inputAccessoryView = nil
         view.addSubview(terminalView)
 
+        jumpToBottomButton.translatesAutoresizingMaskIntoConstraints = false
+        jumpToBottomButton.onTap = { [weak self] in
+            self?.terminalView.scroll(toPosition: 1)
+        }
+        view.addSubview(jumpToBottomButton)
+
+        let rowHeight = toolbarMetrics.rowHeight
         let accessory = SimpleTerminalAccessory(
-            frame: CGRect(x: 0, y: 0, width: view.frame.width, height: toolbarVisibleHeight),
+            frame: CGRect(x: 0, y: 0, width: view.frame.width, height: rowHeight),
             terminalView: terminalView
         )
         accessory.translatesAutoresizingMaskIntoConstraints = false
-        accessory.isHidden = true
         accessory.onMicrophoneTapped = { [weak self] in
-            self?.onMicrophoneTapped?()
+            self?.dictation.micTapped()
         }
         view.addSubview(accessory)
         toolbarAccessory = accessory
 
+        let host = DictationBar.makeHostingController(model: dictation)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        host.view.isHidden = true
+        addChild(host)
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+        dictationHost = host
+
         let hPadding: CGFloat = 12
-        toolbarHeightConstraint = accessory.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             terminalView.topAnchor.constraint(equalTo: view.topAnchor),
             terminalView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: hPadding),
@@ -70,25 +87,23 @@ final class TerminalViewController: UIViewController {
             accessory.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             accessory.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             accessory.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-            toolbarHeightConstraint,
+            accessory.heightAnchor.constraint(equalToConstant: rowHeight),
+
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            host.view.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor),
+
+            jumpToBottomButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -hPadding),
+            jumpToBottomButton.bottomAnchor.constraint(equalTo: accessory.topAnchor, constant: -8),
         ])
+
+        pinchZoom = TerminalPinchZoom(terminalView: terminalView, previewContainer: view) { [weak self] size in
+            self?.onFontSizeCommit?(size)
+        }
 
         dataSource.attachTerminalView(terminalView)
         dataSource.delegate = self
-
-        let center = NotificationCenter.default
-        center.addObserver(
-            self,
-            selector: #selector(keyboardWillShow(_:)),
-            name: UIResponder.keyboardWillShowNotification,
-            object: nil
-        )
-        center.addObserver(
-            self,
-            selector: #selector(keyboardWillHide(_:)),
-            name: UIResponder.keyboardWillHideNotification,
-            object: nil
-        )
     }
 
     override func viewDidLayoutSubviews() {
@@ -96,31 +111,18 @@ final class TerminalViewController: UIViewController {
         notifyTerminalSize()
     }
 
-    @objc private func keyboardWillShow(_ notification: Notification) {
-        setToolbarVisible(true, notification: notification)
-    }
+    func setDictationPhase(_ phase: DictationPhase) {
+        guard phase != dictationPhase else { return }
+        let previous = dictationPhase
+        dictationPhase = phase
 
-    @objc private func keyboardWillHide(_ notification: Notification) {
-        setToolbarVisible(false, notification: notification)
-    }
+        let isCovered = phase != .idle
+        dictationHost?.view.isHidden = !isCovered
+        toolbarAccessory?.isHidden = isCovered
 
-    private func setToolbarVisible(_ visible: Bool, notification: Notification) {
-        guard let accessory = toolbarAccessory else { return }
-        let targetHeight = visible ? toolbarVisibleHeight : 0
-        guard toolbarHeightConstraint.constant != targetHeight else { return }
-        toolbarHeightConstraint.constant = targetHeight
-        if visible { accessory.isHidden = false }
-
-        let userInfo = notification.userInfo
-        let duration = userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
-        let curveRaw = userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt
-            ?? UInt(UIView.AnimationCurve.easeInOut.rawValue)
-        let options = UIView.AnimationOptions(rawValue: curveRaw << 16)
-        UIView.animate(withDuration: duration, delay: 0, options: options, animations: {
-            self.view.layoutIfNeeded()
-        }, completion: { _ in
-            if !visible { accessory.isHidden = true }
-        })
+        if previous == .review, phase != .review, isKeyboardDocked, !terminalView.isFirstResponder {
+            _ = terminalView.becomeFirstResponder()
+        }
     }
 
     func applyAppearance(_ appearance: TerminalAppearance) {
@@ -180,12 +182,8 @@ final class TerminalViewController: UIViewController {
 
         if let accessory = toolbarAccessory {
             let txtColor: UIColor = theme.isDark ? .white : .black
-            accessory.size = appearance.toolbarSize
             accessory.updateColors(textColor: txtColor)
             accessory.panels = Self.buildPanels(from: appearance)
-            if toolbarHeightConstraint.constant != 0 {
-                toolbarHeightConstraint.constant = toolbarVisibleHeight
-            }
         }
     }
 
@@ -256,9 +254,13 @@ extension TerminalViewController: SSHTerminalDataSourceDelegate {
         onTitleChange?(title)
     }
 
-    func dataSource(_ dataSource: SSHTerminalDataSource, didUpdateScrollPosition position: Double) {}
+    func dataSource(_ dataSource: SSHTerminalDataSource, didUpdateScrollPosition position: Double) {
+        jumpToBottomButton.setShown(terminalView.canScroll && position < 1, animated: true)
+    }
 
-    func dataSource(_ dataSource: SSHTerminalDataSource, didRequestOpenLink link: String) {}
+    func dataSource(_ dataSource: SSHTerminalDataSource, didRequestOpenLink link: String) {
+        TerminalLinkOpener.open(link, from: self)
+    }
 
     func dataSource(_ dataSource: SSHTerminalDataSource, didEmitEvent event: TerminalEvent) {
         onTerminalEvent?(event)

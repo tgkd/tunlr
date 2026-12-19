@@ -4,18 +4,25 @@ struct TerminalViewRepresentable: UIViewControllerRepresentable {
     let sshSession: SSHSession
     @Binding var terminalTitle: String
     @ObservedObject var appearanceViewModel: AppearanceViewModel
+    let dictation: DictationComposeModel
+    let dictationPhase: DictationPhase
     var voiceInputEnabled: Bool = false
     var onTerminalReady: ((TerminalViewController) -> Void)?
-    var onMicrophoneTapped: (() -> Void)?
     var onTerminalEvent: ((TerminalEvent) -> Void)?
 
     func makeUIViewController(context: Context) -> TerminalViewController {
         let dataSource = SSHTerminalDataSource(sshSession: sshSession)
-        let viewController = TerminalViewController(dataSource: dataSource)
+        let viewController = TerminalViewController(dataSource: dataSource, dictation: dictation)
+        let appearanceViewModel = appearanceViewModel
         viewController.onTitleChange = { title in
             terminalTitle = title
         }
-        viewController.onMicrophoneTapped = onMicrophoneTapped
+        viewController.onFontSizeCommit = { size in
+            var updated = appearanceViewModel.appearance
+            guard updated.fontSize != size else { return }
+            updated.fontSize = size
+            Task { await appearanceViewModel.update(updated) }
+        }
         viewController.onTerminalEvent = onTerminalEvent
         viewController.voiceInputEnabled = voiceInputEnabled
         context.coordinator.viewController = viewController
@@ -25,6 +32,7 @@ struct TerminalViewRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: TerminalViewController, context: Context) {
         uiViewController.applyAppearance(appearanceViewModel.appearance)
         uiViewController.voiceInputEnabled = voiceInputEnabled
+        uiViewController.setDictationPhase(dictationPhase)
     }
 
     func makeCoordinator() -> Coordinator {

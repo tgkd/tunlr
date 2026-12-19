@@ -121,11 +121,8 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
         }
     }
 
-    nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.delegate?.dataSource(self, didRequestOpenLink: link)
-        }
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        delegate?.dataSource(self, didRequestOpenLink: request.link)
     }
 
     nonisolated func bell(source: TerminalView) {
