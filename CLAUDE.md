@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## Branding
 - The user-facing app name is **tunlr**. Never show "DivineMarssh" in UI — that is only the internal/Xcode project name.
 
@@ -9,24 +7,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 # Build
-xcodebuild build -project DivineMarssh.xcodeproj -scheme DivineMarssh -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+xcodebuild build -project DivineMarssh.xcodeproj -scheme DivineMarssh -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=27.2'
 
 # Test (all)
-xcodebuild test -project DivineMarssh.xcodeproj -scheme DivineMarssh -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+xcodebuild test -project DivineMarssh.xcodeproj -scheme DivineMarssh -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=27.2' -parallel-testing-enabled NO
 
 # Test (single suite)
-xcodebuild test -project DivineMarssh.xcodeproj -scheme DivineMarssh -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:DivineMarsshTests/ProfileStoreTests
+xcodebuild test -project DivineMarssh.xcodeproj -scheme DivineMarssh -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=27.2' -parallel-testing-enabled NO -only-testing:DivineMarsshTests/ProfileStoreTests
 
 # Integration test SSH server (Docker)
 docker compose up -d    # start server on port 2222
 docker compose down     # stop server
 ```
 
-Simulator names go stale as Xcode updates drop old device types. Before trusting the destination above, confirm it exists: `xcrun simctl list devices available`, or `xcodebuild -project DivineMarssh.xcodeproj -scheme DivineMarssh -showdestinations` for exact `id=` values. If the name is missing or ambiguous (several iOS runtimes installed), use `-destination 'id=<UUID>'` instead.
+Never launch or boot the iOS Simulator. The user tests in Xcode directly. Only use `xcodebuild build` and `xcodebuild test` for CLI verification.
 
-**Never launch or boot the iOS Simulator.** The user tests in Xcode directly. Only use `xcodebuild build` and `xcodebuild test` for CLI verification.
-
-## Critical Constraints
+## Constraints
 
 - **Never run `xcodegen generate`** — it resets App Store configuration in pbxproj and Info.plist. The `project.yml` is a reference, not the source of truth.
 - New source files must be manually added to `project.pbxproj` in 4 places: PBXFileReference, PBXGroup children, PBXBuildFile, PBXSourcesBuildPhase.
@@ -37,7 +33,7 @@ Simulator names go stale as Xcode updates drop old device types. Before trusting
 - Swift 6 strict concurrency: all stores are actors, models are Sendable
 - Tests use both Swift Testing (`@Test`, `#expect`) and XCTest (`XCTestCase`); prefer Swift Testing for new tests
 - UI views use `@MainActor` isolation
-- Dependency injection via protocols for testability (SSHClientProtocol, ConnectionHandlerProtocol, etc.)
+- Dependency injection via protocols for testability
 - Known hosts file excluded from iCloud backup
 
 ## Architecture: Settings & Appearance
@@ -57,7 +53,7 @@ To add a new setting: add property with default to `TerminalAppearance` + add `d
 ### Connection Lifecycle
 1. User taps profile → `SSHSessionManager.startSession(profile)` → creates `SSHSession` actor
 2. `SSHSession.connect()` sets state to `.connecting`, delegates to `NIOSSHConnectionHandler` (`SSHTransport.swift`)
-3. `NIOSSHConnectionHandler` resolves auth, validates host key (TOFU) and connects with apple/swift-nio-ssh directly over NIOTransportServices; there is no Citadel layer, so session channels (PTY, exec, window change) are built by hand in the same file
+3. `NIOSSHConnectionHandler` resolves auth, validates host key (TOFU) and connects with apple/swift-nio-ssh directly over NIOTransportServices; session channels (PTY, exec, window change) are built by hand in the same file
 4. On success: state → `.connected`, opens PTY (80×24, xterm-256color) + shell channel
 5. `SSHTerminalDataSource` bridges SSH I/O ↔ SwiftTerm `TerminalView`
 6. Disconnect: cancels shell, closes client, state → `.disconnected`
@@ -73,12 +69,12 @@ To add a new setting: add property with default to `TerminalAppearance` + add `d
 - Foreground: if `autoReconnect` enabled + network available → reconnects and restores PTY config
 
 ### Authentication Methods
-- **Secure Enclave key**: P-256 ECDSA via `SecureEnclaveP256SSHKey`, biometric-protected
+- **Secure Enclave key**: P-256 ECDSA, biometric-protected
 - **Imported key**: Ed25519/P-256 from files, stored in Keychain
 - **Password**: stored in Keychain with biometric protection
 
 ## Architecture: Terminal UI
 
-- `SimpleTerminalAccessory` (UIInputView) — data-driven keyboard toolbar, configured by `[ToolbarButtonKind]` array from appearance settings. Mic and hide-keyboard buttons are always appended.
-- `ShortcutPacksSheetView` — tabbed shortcuts sheet with predefined packs (Shell, Tmux, Vim, Claude). Packs defined in `ShortcutPackCatalog`. Users enable/disable packs and can favorite individual shortcuts.
+- `SimpleTerminalAccessory` (UIInputView) — data-driven keyboard toolbar, configured by `[ToolbarButtonKind]` array from appearance settings.
+- Predefined shortcut packs (Shell, Tmux, Vim, Claude) are defined in `ShortcutPackCatalog`. Users enable/disable packs and can favorite individual shortcuts.
 - Voice input via on-device WhisperKit speech-to-text (not cloud-based).

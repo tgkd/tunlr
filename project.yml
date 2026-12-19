@@ -12,9 +12,6 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
 
 packages:
-  Citadel:
-    url: https://github.com/orlandos-nl/Citadel
-    from: "0.9.0"
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
     from: "1.2.0"
@@ -53,7 +50,6 @@ targets:
         INFOPLIST_KEY_NSFaceIDUsageDescription: "DivineMarssh uses Face ID to protect your SSH keys and authenticate securely."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "DivineMarssh needs local network access to connect to SSH servers on your network."
     dependencies:
-      - package: Citadel
       - package: SwiftTerm
       - package: swift-nio-transport-services
         product: NIOTransportServices
