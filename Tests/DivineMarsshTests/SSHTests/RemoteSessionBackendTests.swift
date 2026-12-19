@@ -100,7 +100,7 @@ struct ZmxSessionBackendTests {
             targetID: "probe-one",
             name: "probe-one",
             detail: "0 clients",
-            attachCommand: pathPrefix + "zmx attach 'probe-one'"
+            attachCommand: pathPrefix + "printf '\\034' | ZMX_MANAGED=tunlr ZMX_MANAGED_CLAIM=1 zmx attach 'probe-one' >/dev/null 2>&1; zmx attach 'probe-one'"
         ))
         #expect(entries[1].detail == "1 client")
         #expect(entries[2].detail == "3 clients")
@@ -131,7 +131,7 @@ struct ZmxSessionBackendTests {
 
     @Test func attachQuotesName() {
         let entries = backend.parse(listOutput: "  name=it's mine\tclients=0\n")
-        #expect(entries.first?.attachCommand == pathPrefix + "zmx attach 'it'\\''s mine'")
+        #expect(entries.first?.attachCommand == pathPrefix + "printf '\\034' | ZMX_MANAGED=tunlr ZMX_MANAGED_CLAIM=1 zmx attach 'it'\\''s mine' >/dev/null 2>&1; zmx attach 'it'\\''s mine'")
     }
 
     @Test func createIsUnavailable() {
@@ -159,7 +159,7 @@ struct AgtermSessionBackendTests {
             targetID: "agterm-09e7",
             name: "api",
             detail: "work · claude",
-            attachCommand: pathPrefix + "ZMX_DIR='/tmp/agterm-zmx-4c772f2cd3eb8240' '/Applications/agterm.app/Contents/MacOS/zmx' attach 'agterm-09e7'"
+            attachCommand: pathPrefix + "printf '\\034' | ZMX_DIR='/tmp/agterm-zmx-4c772f2cd3eb8240' ZMX_MANAGED=tunlr ZMX_MANAGED_CLAIM=1 '/Applications/agterm.app/Contents/MacOS/zmx' attach 'agterm-09e7' >/dev/null 2>&1; ZMX_DIR='/tmp/agterm-zmx-4c772f2cd3eb8240' '/Applications/agterm.app/Contents/MacOS/zmx' attach 'agterm-09e7'"
         ))
         #expect(entries[1].targetID == "agterm-1b19")
         #expect(entries[1].name == "api (right)")
@@ -195,7 +195,7 @@ struct AgtermSessionBackendTests {
         {"ok":true,"result":{"remote":{"endpoint":{"executable":"/Apps/my term.app/zmx","socketDirectory":"/tmp/it's dir"},"sessions":[{"name":"s","workspaceName":"w","panes":[{"pane":"left","daemon":"d'1"}]}]}}}
         """
         let entries = backend.parse(listOutput: json)
-        #expect(entries.first?.attachCommand == pathPrefix + "ZMX_DIR='/tmp/it'\\''s dir' '/Apps/my term.app/zmx' attach 'd'\\''1'")
+        #expect(entries.first?.attachCommand == pathPrefix + "printf '\\034' | ZMX_DIR='/tmp/it'\\''s dir' ZMX_MANAGED=tunlr ZMX_MANAGED_CLAIM=1 '/Apps/my term.app/zmx' attach 'd'\\''1' >/dev/null 2>&1; ZMX_DIR='/tmp/it'\\''s dir' '/Apps/my term.app/zmx' attach 'd'\\''1'")
     }
 
     @Test func notOkYieldsNothing() {

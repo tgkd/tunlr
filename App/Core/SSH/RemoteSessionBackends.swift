@@ -13,6 +13,13 @@ private enum RemoteShell {
         pathPrefix + body
     }
 
+    static func zmxAttach(environment: String = "", executable: String, session: String) -> String {
+        let attach = "\(executable) attach \(ShellQuote.quote(session))"
+        let detachKey = "printf '\\034'"
+        let claimLead = "\(environment)ZMX_MANAGED=tunlr ZMX_MANAGED_CLAIM=1 \(attach) >/dev/null 2>&1"
+        return command("\(detachKey) | \(claimLead); \(environment)\(attach)")
+    }
+
     static func lines(_ output: String) -> [Substring] {
         output.split(whereSeparator: \.isNewline)
     }
@@ -83,7 +90,7 @@ struct ZmxSessionBackend: RemoteSessionBackend {
             targetID: name,
             name: name,
             detail: detail,
-            attachCommand: RemoteShell.command("zmx attach \(ShellQuote.quote(name))")
+            attachCommand: RemoteShell.zmxAttach(executable: "zmx", session: name)
         )
     }
 
@@ -133,14 +140,16 @@ struct AgtermSessionBackend: RemoteSessionBackend {
             if let foreground = pane.foreground, !foreground.isEmpty {
                 detailParts.append(foreground.joined(separator: " "))
             }
-            let attach = "ZMX_DIR=\(ShellQuote.quote(endpoint.socketDirectory)) "
-                + "\(ShellQuote.quote(endpoint.executable)) attach \(ShellQuote.quote(pane.daemon))"
             return RemoteSessionEntry(
                 backend: kind,
                 targetID: pane.daemon,
                 name: name,
                 detail: detailParts.joined(separator: " · "),
-                attachCommand: RemoteShell.command(attach)
+                attachCommand: RemoteShell.zmxAttach(
+                    environment: "ZMX_DIR=\(ShellQuote.quote(endpoint.socketDirectory)) ",
+                    executable: ShellQuote.quote(endpoint.executable),
+                    session: pane.daemon
+                )
             )
         }
     }
