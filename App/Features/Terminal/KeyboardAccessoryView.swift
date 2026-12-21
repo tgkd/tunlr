@@ -50,13 +50,253 @@ private final class KeyScrollView: UIScrollView {
     }
 }
 
-private final class EdgeFadeView: UIView {
-    override class var layerClass: AnyClass {
-        CAGradientLayer.self
+private final class EdgeFadeViewport: UIView {
+    private let fadeMask = CAGradientLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        fadeMask.startPoint = CGPoint(x: 0, y: 0.5)
+        fadeMask.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.mask = fadeMask
     }
 
-    var gradientLayer: CAGradientLayer {
-        layer as! CAGradientLayer
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func updateFade(width: CGFloat, leading: Bool, trailing: Bool) {
+        let clear = UIColor.clear.cgColor
+        let opaque = UIColor.black.cgColor
+        let fraction = bounds.width > 0 ? min(width / bounds.width, 0.5) : 0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fadeMask.frame = bounds
+        fadeMask.colors = [leading ? clear : opaque, opaque, opaque, trailing ? clear : opaque]
+        fadeMask.locations = [0, fraction, 1 - fraction, 1].map { NSNumber(value: Double($0)) }
+        CATransaction.commit()
+    }
+}
+
+@MainActor
+private final class CapsuleView: UIView {
+    private let effectView: UIVisualEffectView
+    private let strokeView = UIView()
+
+    override init(frame: CGRect) {
+        if #available(iOS 26.0, *) {
+            effectView = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+            effectView.cornerConfiguration = .capsule()
+        } else {
+            effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+            effectView.clipsToBounds = true
+        }
+        super.init(frame: frame)
+        strokeView.layer.borderWidth = 0.5
+        addSubview(effectView)
+        addSubview(strokeView)
+        updateStrokeColor()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (view: CapsuleView, _) in
+            view.updateStrokeColor()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        effectView.frame = bounds
+        strokeView.frame = bounds
+        strokeView.layer.cornerRadius = bounds.height / 2
+        if #unavailable(iOS 26.0) {
+            effectView.layer.cornerRadius = bounds.height / 2
+        }
+    }
+
+    private func updateStrokeColor() {
+        strokeView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    }
+}
+
+@MainActor
+private final class CapsuleBackdropView: UIView {
+    private let capsules = [CapsuleView(), CapsuleView(), CapsuleView()]
+    private var containerView: UIVisualEffectView?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+        var host: UIView = self
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassContainerEffect()
+            effect.spacing = 0
+            let container = UIVisualEffectView(effect: effect)
+            addSubview(container)
+            containerView = container
+            host = container.contentView
+        }
+        for capsule in capsules {
+            capsule.isHidden = true
+            host.addSubview(capsule)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        containerView?.frame = bounds
+    }
+
+    func place(_ frames: [CGRect]) {
+        for (capsule, frame) in zip(capsules, frames) {
+            capsule.isHidden = frame.isEmpty
+            capsule.frame = frame
+        }
+    }
+}
+
+@MainActor
+private final class KeyRowButton: UIButton {
+    var symbolName: String? {
+        didSet {
+            if oldValue != symbolName { updateContent() }
+        }
+    }
+
+    var latch: ModifierLatch = .off {
+        didSet { updateLatch() }
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard oldValue != isHighlighted else { return }
+            let alpha: CGFloat = isHighlighted ? 1 : 0
+            UIView.animate(
+                withDuration: isHighlighted ? 0 : 0.18,
+                delay: 0,
+                options: [.beginFromCurrentState, .allowUserInteraction]
+            ) {
+                self.pressView.alpha = alpha
+            }
+        }
+    }
+
+    private let title: String?
+    private var metrics: ToolbarMetrics = .phone
+    private var textColor: UIColor = .label
+    private let latchView = UIView()
+    private let pressView = UIView()
+    private let lockMark = UIImageView()
+
+    init(title: String? = nil, symbolName: String? = nil) {
+        self.title = title
+        self.symbolName = symbolName
+        super.init(frame: .zero)
+        pressView.backgroundColor = .label.withAlphaComponent(0.16)
+        pressView.alpha = 0
+        latchView.isHidden = true
+        lockMark.isHidden = true
+        lockMark.backgroundColor = .white
+        lockMark.contentMode = .center
+        lockMark.image = UIImage(
+            systemName: "lock.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 8, weight: .bold)
+        )
+        for view in [latchView, pressView, lockMark] {
+            view.isUserInteractionEnabled = false
+            addSubview(view)
+        }
+        updateContent()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    var slotWidth: CGFloat {
+        max(ceil(intrinsicContentSize.width), metrics.slotSize)
+    }
+
+    func apply(metrics: ToolbarMetrics, textColor: UIColor) {
+        self.metrics = metrics
+        self.textColor = textColor
+        updateContent()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        restoreSubviewOrder()
+        let naturalWidth = min(bounds.width, slotWidth)
+        let inset = bounds.insetBy(dx: (bounds.width - naturalWidth) / 2 + 4, dy: 4)
+        pressView.frame = inset
+        pressView.layer.cornerRadius = inset.height / 2
+        let side = min(inset.width, inset.height)
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        latchView.frame = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+        latchView.layer.cornerRadius = side / 2
+        let markSize: CGFloat = 14
+        let markOffset = side * 0.3
+        lockMark.frame = CGRect(
+            x: center.x + markOffset - markSize / 2,
+            y: center.y - markOffset - markSize / 2,
+            width: markSize,
+            height: markSize
+        )
+        lockMark.layer.cornerRadius = markSize / 2
+    }
+
+    private func restoreSubviewOrder() {
+        let current = subviews
+        if current.first !== latchView || current[1] !== pressView {
+            sendSubviewToBack(pressView)
+            sendSubviewToBack(latchView)
+        }
+        if current.last !== lockMark { bringSubviewToFront(lockMark) }
+    }
+
+    private func updateContent() {
+        var content = UIButton.Configuration.plain()
+        content.baseForegroundColor = latch == .locked ? .white : textColor
+        content.background.backgroundColor = .clear
+        if let symbolName {
+            content.image = UIImage(systemName: symbolName)
+            content.contentInsets = .zero
+            content.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+                pointSize: metrics.glyphPointSize,
+                weight: .regular
+            )
+        } else if let title {
+            var attributes = AttributeContainer()
+            attributes.font = .systemFont(ofSize: metrics.keyFontSize, weight: .regular)
+            content.attributedTitle = AttributedString(title, attributes: attributes)
+            content.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
+        }
+        configuration = content
+    }
+
+    private func updateLatch() {
+        latchView.isHidden = !latch.isActive
+        latchView.backgroundColor = latch == .locked ? .tintColor : .tintColor.withAlphaComponent(0.45)
+        lockMark.isHidden = latch != .locked
+        accessibilityTraits = latch.isActive ? [.button, .selected] : .button
+        accessibilityValue = switch latch {
+        case .off: "Off"
+        case .oneShot: "One-shot"
+        case .locked: "Locked"
+        }
+        updateContent()
     }
 }
 
@@ -92,6 +332,7 @@ private final class ArrowPadView: UIView {
         }
     }
 
+    private let disc = UIView()
     private let sector = CAShapeLayer()
     private let arrowOrder: [ToolbarButtonKind] = [.arrowUp, .arrowDown, .arrowLeft, .arrowRight]
     private var arrowViews: [ToolbarButtonKind: UIImageView] = [:]
@@ -106,19 +347,20 @@ private final class ArrowPadView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .secondarySystemFill
-        clipsToBounds = true
+        disc.backgroundColor = .systemGray4
+        disc.clipsToBounds = true
+        disc.isUserInteractionEnabled = false
+        addSubview(disc)
         isAccessibilityElement = false
         isMultipleTouchEnabled = false
-        sector.fillColor = UIColor.systemBlue.withAlphaComponent(0.56).cgColor
-        layer.addSublayer(sector)
+        disc.layer.addSublayer(sector)
 
         for kind in arrowOrder {
             let imageView = UIImageView()
             imageView.contentMode = .center
             imageView.isUserInteractionEnabled = false
             imageView.clipsToBounds = true
-            addSubview(imageView)
+            disc.addSubview(imageView)
             arrowViews[kind] = imageView
         }
 
@@ -136,6 +378,9 @@ private final class ArrowPadView: UIView {
 
         updateGlyphConfiguration()
         updateAppearance()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ArrowPadView, _) in
+            view.updateAppearance()
+        }
     }
 
     @available(*, unavailable)
@@ -146,7 +391,9 @@ private final class ArrowPadView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let side = min(bounds.width, bounds.height)
-        layer.cornerRadius = side / 2
+        disc.bounds = CGRect(origin: .zero, size: bounds.size)
+        disc.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        disc.layer.cornerRadius = side / 2
         let arrowSize = side * 0.42
         let margin: CGFloat = 2
         let width = bounds.width
@@ -192,10 +439,11 @@ private final class ArrowPadView: UIView {
     }
 
     func cancelInteraction() {
-        guard trackingTouch != nil || activeDirection != nil || !transform.isIdentity else { return }
+        guard trackingTouch != nil || activeDirection != nil || !disc.transform.isIdentity else { return }
         trackingTouch = nil
         activeDirection = nil
-        transform = .identity
+        disc.layer.removeAllAnimations()
+        disc.transform = .identity
         onTrackingEnded?()
     }
 
@@ -241,7 +489,11 @@ private final class ArrowPadView: UIView {
             path.addArc(withCenter: center, radius: radius * 0.28, startAngle: angle + .pi / 4, endAngle: angle - .pi / 4, clockwise: false)
             path.close()
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sector.fillColor = UIColor.systemBlue.resolvedColor(with: traitCollection).withAlphaComponent(0.7).cgColor
         sector.path = path.cgPath
+        CATransaction.commit()
         for kind in arrowOrder {
             guard let view = arrowViews[kind] else { continue }
             let active = kind == activeDirection
@@ -284,13 +536,20 @@ private final class ArrowPadView: UIView {
         setPressed(false)
     }
 
+    private var pressedScale: CGFloat {
+        let side = min(bounds.width, bounds.height)
+        guard side > 0, let container = superview else { return 1 }
+        return max(1, min(1.28, container.bounds.height / side))
+    }
+
     private func setPressed(_ pressed: Bool) {
+        let scale = pressed ? pressedScale : 1
         UIView.animate(
             withDuration: 0.12,
             delay: 0,
             options: [.beginFromCurrentState, .allowUserInteraction]
         ) {
-            self.transform = pressed ? CGAffineTransform(scaleX: 1.28, y: 1.28) : .identity
+            self.disc.transform = CGAffineTransform(scaleX: scale, y: scale)
         }
     }
 }
@@ -305,9 +564,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
     var showMicButton = false {
         didSet {
             guard oldValue != showMicButton else { return }
-            let narrow = shouldPlaceMicInMenu(for: bounds.width)
-            micInMenu = narrow
-            micButton.isHidden = !showMicButton || micInMenu
+            updateMicPlacement(micInMenu: keyRowLayout().micInMenu)
             refreshMenu()
             setNeedsLayout()
         }
@@ -332,24 +589,25 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
 
     private let haptics = UIImpactFeedbackGenerator(style: .light)
     private let controls = UIView()
+    private let backdrop = CapsuleBackdropView()
+    private let viewport = EdgeFadeViewport()
     private let scrollView = KeyScrollView()
-    private let leftFade = EdgeFadeView(frame: .zero)
-    private let rightFade = EdgeFadeView(frame: .zero)
     private let arrowPad = ArrowPadView(frame: .zero)
-    private let menuButton = UIButton(type: .system)
-    private let micButton = UIButton(type: .system)
-    private let keyboardButton = UIButton(type: .system)
-    private var pinnedButtons: [UIButton] = []
-    private var actionButtons: [UIButton] = []
-    private var ctrlButton: UIButton?
-    private var altButton: UIButton?
+    private let menuButton = KeyRowButton(symbolName: "square.grid.2x2")
+    private let micButton = KeyRowButton(symbolName: "mic")
+    private let keyboardButton = KeyRowButton(symbolName: "keyboard")
+    private var pinnedButtons: [KeyRowButton] = []
+    private var actionButtons: [KeyRowButton] = []
+    private var ctrlButton: KeyRowButton?
+    private var altButton: KeyRowButton?
     private var repeatTask: Task<Void, Never>?
     private var currentAppearance: TerminalAppearance?
     private var micInMenu = false
+    private var appliedMetrics: ToolbarMetrics?
 
     var controlLatch: ModifierLatch = .off {
         didSet {
-            applyLatchStyle(to: ctrlButton, latch: controlLatch)
+            ctrlButton?.latch = controlLatch
             terminalView?.controlModifier = controlLatch.isActive
             if controlLatch.isActive, metaLatch.isActive { metaLatch = .off }
         }
@@ -357,7 +615,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
 
     var metaLatch: ModifierLatch = .off {
         didSet {
-            applyLatchStyle(to: altButton, latch: metaLatch)
+            altButton?.latch = metaLatch
             terminalView?.metaModifier = metaLatch.isActive
             if metaLatch.isActive, controlLatch.isActive { controlLatch = .off }
         }
@@ -366,41 +624,31 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible: Bool { true }
 
     private var textColor: UIColor = .label
-    private let gap: CGFloat = 6
+    private var isPadIdiom: Bool { traitCollection.userInterfaceIdiom == .pad }
     private var metrics: ToolbarMetrics {
-        ToolbarMetrics.metrics(isPad: traitCollection.userInterfaceIdiom == .pad && bounds.width >= 440)
+        ToolbarMetrics.metrics(isPad: isPadIdiom && bounds.width >= 440)
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: metrics.rowHeight)
+        CGSize(width: UIView.noIntrinsicMetric, height: ToolbarMetrics.metrics(isPad: isPadIdiom).rowHeight)
     }
 
     init(frame: CGRect, terminalView: TerminalView) {
         self.terminalView = terminalView
         super.init(frame: frame, inputViewStyle: .default)
         addSubview(controls)
+        controls.addSubview(backdrop)
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.delaysContentTouches = false
         scrollView.delegate = self
-        controls.addSubview(scrollView)
-
-        leftFade.isUserInteractionEnabled = false
-        rightFade.isUserInteractionEnabled = false
-        leftFade.isHidden = true
-        rightFade.isHidden = true
-        leftFade.gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
-        leftFade.gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        rightFade.gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
-        rightFade.gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
-        controls.addSubview(leftFade)
-        controls.addSubview(rightFade)
+        viewport.addSubview(scrollView)
+        controls.addSubview(viewport)
 
         arrowPad.onDirectionChanged = { [weak self] kind in self?.beginArrow(kind) }
         arrowPad.onTrackingEnded = { [weak self] in self?.cancelRepeat() }
         arrowPad.onFeedback = { [weak self] in self?.playPressFeedback() }
-        controls.addSubview(arrowPad)
 
         menuButton.showsMenuAsPrimaryAction = true
         menuButton.accessibilityLabel = "Shortcuts"
@@ -413,6 +661,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         controls.addSubview(micButton)
         keyboardButton.addTarget(self, action: #selector(toggleKeyboard), for: .touchUpInside)
         controls.addSubview(keyboardButton)
+        controls.addSubview(arrowPad)
         updateKeyboardButton()
 
         NotificationCenter.default.addObserver(
@@ -439,7 +688,6 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         cancelRepeat()
         arrowPad.cancelInteraction()
         arrowPad.textColor = textColor
-        arrowPad.glyphPointSize = metrics.arrowPadGlyphPointSize
         for button in pinnedButtons + actionButtons { button.removeFromSuperview() }
         pinnedButtons.removeAll()
         actionButtons.removeAll()
@@ -447,7 +695,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         altButton = nil
 
         for kind in appearance.toolbarButtons {
-            let button = makeKeyCap(title: kind.displayTitle, symbol: kind.symbolName)
+            let button = KeyRowButton(title: kind.displayTitle, symbolName: kind.symbolName)
             button.accessibilityLabel = kind.settingsLabel
             button.addAction(UIAction { [weak self] _ in
                 self?.press(kind)
@@ -462,7 +710,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
             if kind.isModifier {
                 if kind == .ctrl { ctrlButton = button } else { altButton = button }
                 pinnedButtons.append(button)
-                controls.addSubview(button)
+                controls.insertSubview(button, aboveSubview: viewport)
             } else {
                 actionButtons.append(button)
                 scrollView.addSubview(button)
@@ -470,7 +718,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         }
         for shortcut in appearance.favoriteShortcuts {
             let title = shortcut.shortcutDisplay.isEmpty ? shortcut.label : shortcut.shortcutDisplay
-            let button = makeKeyCap(title: title)
+            let button = KeyRowButton(title: title)
             button.accessibilityLabel = shortcut.label
             button.addAction(shortcutAction(shortcut), for: .touchUpInside)
             actionButtons.append(button)
@@ -479,15 +727,12 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
 
         if ctrlButton == nil { controlLatch = .off }
         if altButton == nil { metaLatch = .off }
-        applyLatchStyle(to: ctrlButton, latch: controlLatch)
-        applyLatchStyle(to: altButton, latch: metaLatch)
-        menuButton.configuration = glyphConfiguration("square.grid.2x2")
-        micButton.configuration = glyphConfiguration("mic")
+        ctrlButton?.latch = controlLatch
+        altButton?.latch = metaLatch
+        applyButtonStyle()
         currentAppearance = appearance
-        micInMenu = shouldPlaceMicInMenu(for: bounds.width)
-        micButton.isHidden = !showMicButton || micInMenu
+        updateMicPlacement(micInMenu: keyRowLayout().micInMenu)
         refreshMenu()
-        updateKeyboardButton()
         setNeedsLayout()
     }
 
@@ -539,143 +784,151 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         return UIMenu(children: children)
     }
 
-    private func glyphConfiguration(_ symbol: String) -> UIButton.Configuration {
-        var cfg = UIButton.Configuration.plain()
-        cfg.image = UIImage(systemName: symbol)
-        cfg.baseForegroundColor = textColor
-        cfg.contentInsets = .zero
-        cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-            pointSize: metrics.glyphPointSize,
-            weight: .regular
-        )
-        return cfg
+    private func applyButtonStyle() {
+        let metrics = metrics
+        appliedMetrics = metrics
+        arrowPad.glyphPointSize = metrics.arrowPadGlyphPointSize
+        for button in [menuButton, micButton, keyboardButton] + pinnedButtons + actionButtons {
+            button.apply(metrics: metrics, textColor: textColor)
+        }
     }
 
     private func updateKeyboardButton() {
-        keyboardButton.configuration = glyphConfiguration(isKeyboardDocked ? "keyboard.chevron.compact.down" : "keyboard")
+        keyboardButton.symbolName = isKeyboardDocked ? "keyboard.chevron.compact.down" : "keyboard"
         keyboardButton.accessibilityLabel = isKeyboardDocked ? "Hide keyboard" : "Show keyboard"
     }
 
-    private func makeKeyCap(title: String, symbol: String? = nil) -> UIButton {
-        var cfg = UIButton.Configuration.gray()
-        cfg.baseForegroundColor = textColor
-        cfg.cornerStyle = .fixed
-        cfg.background.cornerRadius = metrics.keyCornerRadius
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
-        if let symbol {
-            cfg.image = UIImage(systemName: symbol)
-            cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-                pointSize: metrics.keyFontSize,
-                weight: .regular
-            )
-        } else {
-            var attributes = AttributeContainer()
-            attributes.font = .systemFont(ofSize: metrics.keyFontSize, weight: .regular)
-            cfg.attributedTitle = AttributedString(title, attributes: attributes)
+    private struct KeyRowLayout {
+        let micInMenu: Bool
+        let leading: CGRect
+        let middle: CGRect
+        let trailing: CGRect
+        let viewport: CGRect
+        let pinnedWidths: [CGFloat]
+        let actionWidths: [CGFloat]
+    }
+
+    private func spreadWidths(_ natural: [CGFloat], over space: CGFloat) -> [CGFloat] {
+        let cap = metrics.slotSize * 1.5
+        var widths = natural
+        var spare = space - natural.reduce(0, +)
+        guard metrics == .phone, spare > 0 else { return natural }
+        for (position, index) in natural.indices.sorted(by: { natural[$0] > natural[$1] }).enumerated() {
+            let share = spare / CGFloat(natural.count - position)
+            let growth = min(share, max(0, cap - natural[index]))
+            widths[index] += growth
+            spare -= growth
         }
-        let button = UIButton(type: .system)
-        button.configuration = cfg
-        return button
+        return widths
     }
 
-    private func applyLatchStyle(to button: UIButton?, latch: ModifierLatch) {
-        button?.isSelected = latch.isActive
-        let background: UIColor? = switch latch {
-        case .off: nil
-        case .oneShot: UIColor.tintColor.withAlphaComponent(0.45)
-        case .locked: UIColor.tintColor
+    private func keyRowLayout() -> KeyRowLayout {
+        let slot = metrics.slotSize
+        let gap = ToolbarMetrics.capsuleGap
+        let minX = safeAreaInsets.left + ToolbarMetrics.sideMargin
+        let maxX = max(minX, bounds.width - safeAreaInsets.right - ToolbarMetrics.sideMargin)
+        let y = (bounds.height - slot) / 2
+        let naturalPinned = pinnedButtons.map(\.slotWidth)
+        let naturalActions = actionButtons.map(\.slotWidth)
+
+        let trailing = CGRect(x: maxX - slot * 2, y: y, width: slot * 2, height: slot)
+        func middleSpace(leadingSlots: CGFloat) -> CGFloat {
+            max(0, trailing.minX - gap - (minX + slot * leadingSlots + gap))
         }
-        button?.configuration?.baseBackgroundColor = background
+
+        let scrollSpaceWithMic = middleSpace(leadingSlots: 2) - naturalPinned.reduce(0, +)
+        let micInMenu = showMicButton && bounds.width > 0
+            && scrollSpaceWithMic < min(naturalActions.reduce(0, +), metrics.minimumScrollWidth)
+        let leadingSlots: CGFloat = showMicButton && !micInMenu ? 2 : 1
+
+        let leading = CGRect(x: minX, y: y, width: slot * leadingSlots, height: slot)
+        let space = middleSpace(leadingSlots: leadingSlots)
+        let widths = spreadWidths(naturalPinned + naturalActions, over: space)
+        let pinnedWidths = Array(widths.prefix(naturalPinned.count))
+        let actionWidths = Array(widths.dropFirst(naturalPinned.count))
+        let pinnedWidth = pinnedWidths.reduce(0, +)
+        let middleWidth = min(widths.reduce(0, +), space)
+        let middle = CGRect(
+            x: leading.maxX + gap + (space - middleWidth) / 2,
+            y: y,
+            width: middleWidth,
+            height: slot
+        )
+        let viewport = CGRect(
+            x: middle.minX + pinnedWidth,
+            y: y,
+            width: max(0, middle.width - pinnedWidth),
+            height: slot
+        )
+        return KeyRowLayout(
+            micInMenu: micInMenu,
+            leading: leading,
+            middle: middle,
+            trailing: trailing,
+            viewport: viewport,
+            pinnedWidths: pinnedWidths,
+            actionWidths: actionWidths
+        )
     }
 
-    private func shouldPlaceMicInMenu(for width: CGFloat) -> Bool {
-        guard showMicButton, width > 0 else { return false }
-        let available = width - pinnedLeadingWidth() - trailingWidth(includeMic: true) - gap
-        return available < metrics.minimumScrollWidth
+    private func updateMicPlacement(micInMenu: Bool) {
+        self.micInMenu = micInMenu
+        micButton.isHidden = !showMicButton || micInMenu
     }
 
-    private func pinnedLeadingWidth() -> CGFloat {
-        var total = gap
-        for button in pinnedButtons {
-            total += max(button.intrinsicContentSize.width, metrics.glyphTarget) + gap
+    @discardableResult
+    private func placeInRow(_ views: [(view: UIView, width: CGFloat)], origin: CGPoint) -> CGFloat {
+        var x = origin.x
+        for item in views {
+            item.view.frame = CGRect(x: x, y: origin.y, width: item.width, height: metrics.slotSize)
+            x += item.width
         }
-        return total
-    }
-
-    private func trailingWidth(includeMic: Bool) -> CGFloat {
-        var widths: [CGFloat] = [metrics.arrowPadSize, metrics.glyphTarget, metrics.glyphTarget]
-        if includeMic { widths.append(metrics.glyphTarget) }
-        return widths.reduce(0, +) + metrics.glyphGap * CGFloat(widths.count - 1)
-    }
-
-    private func layoutEdgeFades() {
-        let fadeWidth = min(metrics.edgeFadeWidth, scrollView.bounds.width / 2)
-        let frame = scrollView.frame
-        leftFade.frame = CGRect(x: frame.minX, y: frame.minY, width: fadeWidth, height: frame.height)
-        rightFade.frame = CGRect(x: frame.maxX - fadeWidth, y: frame.minY, width: fadeWidth, height: frame.height)
+        return x
     }
 
     private func updateEdgeFades() {
-        let background = backgroundColor ?? .systemBackground
-        let transparent = background.withAlphaComponent(0)
-        leftFade.gradientLayer.colors = [background.cgColor, transparent.cgColor]
-        rightFade.gradientLayer.colors = [transparent.cgColor, background.cgColor]
         let visibleWidth = scrollView.bounds.width
         let contentWidth = scrollView.contentSize.width
         let offsetX = scrollView.contentOffset.x
         let canScroll = contentWidth > visibleWidth + 0.5
-        leftFade.isHidden = !(canScroll && offsetX > 0.5)
-        rightFade.isHidden = !(canScroll && offsetX + visibleWidth < contentWidth - 0.5)
+        viewport.updateFade(
+            width: metrics.edgeFadeWidth,
+            leading: canScroll && offsetX > 0.5,
+            trailing: canScroll && offsetX + visibleWidth < contentWidth - 0.5
+        )
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         controls.frame = bounds
-        let target = metrics.glyphTarget
-        let padSize = metrics.arrowPadSize
-        arrowPad.glyphPointSize = metrics.arrowPadGlyphPointSize
-        let narrow = shouldPlaceMicInMenu(for: bounds.width)
-        if narrow != micInMenu {
-            micInMenu = narrow
+        backdrop.frame = bounds
+        if appliedMetrics != metrics {
+            arrowPad.cancelInteraction()
+            applyButtonStyle()
+        }
+
+        let layout = keyRowLayout()
+        if layout.micInMenu != micInMenu {
+            updateMicPlacement(micInMenu: layout.micInMenu)
             refreshMenu()
         }
-        micButton.isHidden = !showMicButton || micInMenu
+        backdrop.place([menuButton.isHidden ? .zero : layout.leading, layout.middle, layout.trailing])
 
-        let capY = (bounds.height - metrics.keyHeight) / 2
-        var leading = gap
-        for button in pinnedButtons {
-            let width = max(button.intrinsicContentSize.width, target)
-            button.frame = CGRect(x: leading, y: capY, width: width, height: metrics.keyHeight)
-            leading += width + gap
-        }
+        let slot = metrics.slotSize
+        placeInRow([(menuButton, slot), (micButton, slot)], origin: layout.leading.origin)
+        placeInRow(Array(zip(pinnedButtons, layout.pinnedWidths)), origin: layout.middle.origin)
+        placeInRow([(arrowPad, slot), (keyboardButton, slot)], origin: layout.trailing.origin)
 
-        var trailing = bounds.width
-        let rightItems: [(UIView, CGFloat)] = [
-            (keyboardButton, target),
-            (arrowPad, padSize),
-            (micButton, target),
-            (menuButton, target)
-        ]
-        var placedRight = false
-        for (view, width) in rightItems where !view.isHidden {
-            if placedRight { trailing -= metrics.glyphGap }
-            trailing -= width
-            view.frame = CGRect(x: trailing, y: (bounds.height - width) / 2, width: width, height: width)
-            placedRight = true
-        }
-
-        let scrollWidth = max(0, trailing - gap - leading)
-        scrollView.frame = CGRect(x: leading, y: 0, width: scrollWidth, height: bounds.height)
-        var x: CGFloat = 0
-        for button in actionButtons {
-            let width = max(button.intrinsicContentSize.width, target)
-            button.frame = CGRect(x: x, y: capY, width: width, height: metrics.keyHeight)
-            x += width + gap
-        }
-        scrollView.contentSize = CGSize(width: max(0, x - gap), height: bounds.height)
-        layoutEdgeFades()
+        viewport.frame = layout.viewport
+        scrollView.frame = viewport.bounds
+        let contentWidth = placeInRow(Array(zip(actionButtons, layout.actionWidths)), origin: .zero)
+        scrollView.contentSize = CGSize(width: contentWidth, height: slot)
         updateEdgeFades()
-        arrowPad.setNeedsLayout()
     }
 
     @objc private func controlModifierWasReset(_ notification: Notification) {

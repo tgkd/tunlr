@@ -12,7 +12,7 @@ struct DictationBar: View {
             .buttonStyle(.plain)
             .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             .padding(.horizontal, 12)
-            .padding(.bottom, 4)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, minHeight: rowHeight)
     }
 

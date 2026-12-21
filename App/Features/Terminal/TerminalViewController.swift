@@ -193,6 +193,7 @@ final class TerminalViewController: UIViewController {
             terminalView.metalBufferingMode = mode
         }
 
+        toolbarAccessory?.overrideUserInterfaceStyle = theme.isDark ? .dark : .light
         toolbarAccessory?.backgroundColor = view.backgroundColor
         toolbarAccessory?.configure(from: appearance, textColor: theme.isDark ? .white : .black)
     }
