@@ -147,6 +147,16 @@ struct KeysPanelEditView: View {
                     }
                 }
             }
+
+            if viewModel.appearance.toolbarButtons != TerminalAppearance.defaultToolbarButtons {
+                Section {
+                    Button("Reset to Defaults") {
+                        var updated = viewModel.appearance
+                        updated.toolbarButtons = TerminalAppearance.defaultToolbarButtons
+                        Task { await viewModel.update(updated) }
+                    }
+                }
+            }
         }
         .navigationTitle("Keys")
         .navigationBarTitleDisplayMode(.inline)

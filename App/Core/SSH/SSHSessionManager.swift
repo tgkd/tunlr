@@ -61,17 +61,28 @@ final class SSHSessionManager: ObservableObject, Sendable {
     private var connectionGeneration: Int = 0
     private var restoredPTY: (profileID: UUID, configuration: PTYConfiguration)?
     private var pendingAttach: PendingAttach?
-    private var reconnectTarget: AttachTarget?
+    private var reconnectTarget: RemoteSessionEntry?
+    private var retryTask: Task<Void, Never>?
+    private var preparedOutput: AsyncStream<ShellOutput>?
+    @Published private(set) var interruption: String?
+    @Published private(set) var attempt = 0
+    @Published private(set) var switching = false
+    @Published var switchFailure: String?
+    static let attemptLimit = 4
+
+    var plainShell: Bool { reconnectTarget == nil }
+    var canSend: Bool { interruption == nil && activeSession != nil }
+
+    func takeOutput(for session: SSHSession) -> AsyncStream<ShellOutput>? {
+        guard session === activeSession else { return nil }
+        defer { preparedOutput = nil }
+        return preparedOutput
+    }
 
     private struct PendingAttach {
         let session: SSHSession
         let profileID: UUID
         let generation: Int
-    }
-
-    private struct AttachTarget: Equatable {
-        let backend: SessionBackendKind
-        let name: String
     }
 
     private enum AttachResolution {
@@ -185,6 +196,22 @@ final class SSHSessionManager: ObservableObject, Sendable {
     func chooseRemoteSession(_ entry: RemoteSessionEntry?) async {
         guard let pending = pendingAttach, pending.generation == connectionGeneration else { return }
         pendingAttach = nil
+        sessionChoice = nil
+        if let previous = activeSession {
+            do {
+                try await replace(previous, with: pending.session, entry: entry, generation: pending.generation)
+            } catch {
+                await pending.session.disconnect()
+                guard connectionGeneration == pending.generation else { return }
+                if switching {
+                    switching = false
+                    switchFailure = failureText(error)
+                } else {
+                    interruption = failureText(error)
+                }
+            }
+            return
+        }
 
         await pending.session.setShellCommand(entry?.attachCommand)
         guard pending.generation == connectionGeneration else {
@@ -222,8 +249,11 @@ final class SSHSessionManager: ObservableObject, Sendable {
 
     func disconnect() async {
         connectionGeneration += 1
+        let generation = connectionGeneration
         await cleanupCurrentSession()
+        guard generation == connectionGeneration else { return }
         await markExplicitQuit()
+        guard generation == connectionGeneration else { return }
         state = .idle
         activeSession = nil
         activeProfile = nil
@@ -268,6 +298,11 @@ final class SSHSessionManager: ObservableObject, Sendable {
     private func handleEnteredBackground() async {
         guard let profile = activeProfile, let session = activeSession else { return }
 
+        if switching || interruption != nil {
+            retryTask?.cancel()
+            cancelChoice()
+            if attempt < Self.attemptLimit { attempt = 0 }
+        }
         let generation = connectionGeneration
 
         state = .backgrounded(profileID: profile.id)
@@ -294,7 +329,7 @@ final class SSHSessionManager: ObservableObject, Sendable {
 
     private func expireBackgroundTask(session: SSHSession, generation: Int) async {
         guard generation == connectionGeneration, activeSession === session else { return }
-        await session.disconnect()
+        await session.disconnect(reason: .backgroundExpiration)
         endBackgroundTaskIfNeeded()
     }
 
@@ -317,88 +352,134 @@ final class SSHSessionManager: ObservableObject, Sendable {
             return
         }
 
-        guard profile.autoReconnect else {
-            state = .idle
-            activeSession = nil
-            activeProfile = nil
+        guard let session = activeSession else { return }
+        state = .active(profileID: profile.id)
+        await sessionEnded(session)
+    }
+
+    func sessionEnded(_ session: SSHSession) async {
+        let reason = await session.endReason
+        guard session === activeSession, case .active = state, let profile = activeProfile else { return }
+        if switching { cancelChoice() }
+        switch reason {
+        case .userDisconnect, .remoteExit(.status(0)):
+            await disconnect()
             return
+        case .remoteExit(.status(let code)):
+            interruption = "The remote process exited with status \(code)."
+        case .remoteExit(.signal(let signal)):
+            interruption = "The remote process ended with signal \(signal)."
+        case .backgroundExpiration:
+            interruption = "The background connection expired."
+        case .transportLoss:
+            interruption = "The network connection was lost."
+        default:
+            interruption = "The session ended without an exit status."
         }
-
-        let hasNetwork = await networkPathProvider.currentPathSatisfied()
-        guard expected == connectionGeneration else { return }
-        guard hasNetwork else {
-            state = .idle
-            activeSession = nil
-            activeProfile = nil
-            return
+        state = .reconnecting(profileID: profile.id)
+        guard profile.autoReconnect, attempt == 0 else { return }
+        switch reason {
+        case .transportLoss, .backgroundExpiration: await retry()
+        default: break
         }
+    }
 
-        let previousPTY = await activeSession?.ptyConfiguration
-        guard expected == connectionGeneration else { return }
-
-        state = .reconnecting(profileID: profileID)
-
+    func retry(manual: Bool = false) async {
+        guard let previous = activeSession, let profile = activeProfile, interruption != nil,
+              pendingAttach == nil, case .reconnecting = state else { return }
+        retryTask?.cancel()
         connectionGeneration += 1
         let generation = connectionGeneration
-
+        attempt = manual ? 1 : attempt + 1
         let session = SSHSession(connectionHandler: connectionHandlerFactory())
-        if let previousPTY {
-            await session.requestPTY(
-                cols: previousPTY.cols,
-                rows: previousPTY.rows,
-                term: previousPTY.term
-            )
-        }
-        guard generation == connectionGeneration else {
+        do {
+            let online = await networkPathProvider.currentPathSatisfied()
+            guard generation == connectionGeneration else { return }
+            guard online else { throw URLError(.notConnectedToInternet) }
+            try await session.connect(profile: profile)
+            try await ensureCurrent(generation, disconnecting: session)
+            var entry: RemoteSessionEntry?
+            if let target = reconnectTarget {
+                let entries = try await discoverSessions(on: session, generation: generation)
+                guard let match = Self.match(target, in: entries) else {
+                    hold(session: session, profileID: profile.id, generation: generation,
+                         entries: entries, missingName: target.name)
+                    return
+                }
+                entry = match
+            }
+            try await replace(previous, with: session, entry: entry, generation: generation)
+        } catch {
             await session.disconnect()
-            return
+            guard generation == connectionGeneration else { return }
+            let mismatch = await hostKeyVerifier?.takePendingMismatch(hostname: profile.host, port: profile.port)
+            guard generation == connectionGeneration else { return }
+            pendingHostKeyMismatch = mismatch
+            let failure = SSHConnectionErrorPresentation(error: error)
+            interruption = failureText(error)
+            guard mismatch == nil, profile.autoReconnect, failure.isRetryable, attempt < Self.attemptLimit else { return }
+            let delay = 1 << attempt
+            retryTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, self.connectionGeneration == generation else { return }
+                self.retryTask = nil
+                await self.retry()
+            }
         }
+    }
 
+    private func failureText(_ error: Error) -> String {
+        let failure = SSHConnectionErrorPresentation(error: error)
+        return failure.message + " " + failure.nextStep
+    }
+
+    func beginSwitch() async {
+        guard let profile = activeProfile, canSend, case .active = state else { return }
+        if switching { cancelChoice() }
+        connectionGeneration += 1
+        let generation = connectionGeneration
+        switching = true
+        let session = SSHSession(connectionHandler: connectionHandlerFactory())
         do {
             try await session.connect(profile: profile)
+            try await ensureCurrent(generation, disconnecting: session)
+            let entries = try await discoverSessions(on: session, generation: generation)
+            hold(session: session, profileID: profile.id, generation: generation, entries: entries, missingName: nil)
         } catch {
+            await session.disconnect()
             guard generation == connectionGeneration else { return }
-            state = .idle
-            activeSession = nil
-            activeProfile = nil
-            return
+            let mismatch = await hostKeyVerifier?.takePendingMismatch(hostname: profile.host, port: profile.port)
+            guard generation == connectionGeneration else { return }
+            switching = false
+            pendingHostKeyMismatch = mismatch
+            if mismatch == nil { switchFailure = failureText(error) }
         }
+    }
 
-        guard generation == connectionGeneration else {
-            await session.disconnect()
-            return
-        }
+    func cancelChoice() {
+        connectionGeneration += 1
+        switching = false
+        let candidate = pendingAttach?.session
+        pendingAttach = nil
+        sessionChoice = nil
+        Task { await candidate?.disconnect() }
+    }
 
-        guard let target = reconnectTarget else {
-            activeSession = session
-            state = .active(profileID: profileID)
-            return
+    private func replace(_ previous: SSHSession, with session: SSHSession,
+                         entry: RemoteSessionEntry?, generation: Int) async throws {
+        let size = await previous.ptyConfiguration
+        await session.requestPTY(cols: size.cols, rows: size.rows, term: size.term)
+        await session.setCellPixelSize(width: size.cellPixelWidth, height: size.cellPixelHeight)
+        await session.setShellCommand(entry?.attachCommand)
+        try await ensureCurrent(generation, disconnecting: session)
+        let stream = try await session.openShellChannel()
+        guard await session.connectionState == .connected else { throw SSHSessionError.notConnected }
+        guard generation == connectionGeneration, previous === activeSession, let profile = activeProfile else {
+            throw SSHSessionManagerError.superseded
         }
-
-        let entries = await sessionDiscovery(session)
-        guard generation == connectionGeneration else {
-            await session.disconnect()
-            return
-        }
-
-        guard let match = matchingEntry(in: entries, backend: target.backend, name: target.name) else {
-            hold(
-                session: session,
-                profileID: profileID,
-                generation: generation,
-                entries: entries,
-                missingName: target.name
-            )
-            return
-        }
-
-        await session.setShellCommand(match.attachCommand)
-        guard generation == connectionGeneration else {
-            await session.disconnect()
-            return
-        }
-        activeSession = session
-        state = .active(profileID: profileID)
+        preparedOutput = stream
+        activate(session: session, profileID: profile.id, entry: entry)
+        await previous.disconnect()
     }
 
     // MARK: - Private
@@ -410,13 +491,23 @@ final class SSHSessionManager: ObservableObject, Sendable {
         pendingAttach = nil
         sessionChoice = nil
         reconnectTarget = nil
-        if let session = activeSession {
+        retryTask?.cancel()
+        retryTask = nil
+        interruption = nil
+        attempt = 0
+        switching = false
+        switchFailure = nil
+        pendingHostKeyMismatch = nil
+        preparedOutput = nil
+        let previous = activeSession
+        activeSession = nil
+        endBackgroundTaskIfNeeded()
+        if let session = previous {
             await session.disconnect()
         }
         if let pending {
             await pending.session.disconnect()
         }
-        endBackgroundTaskIfNeeded()
     }
 
     private func resolveAttachment(
@@ -438,7 +529,8 @@ final class SSHSessionManager: ObservableObject, Sendable {
             if let match = matchingEntry(in: entries, backend: backend, name: name) {
                 return .attach(match)
             }
-            guard let command = createCommand(for: backend, name: name) else {
+            guard !entries.contains(where: { $0.backend == backend && $0.name == name }),
+                  let command = createCommand(for: backend, name: name) else {
                 return .choose(entries: entries, missingName: name)
             }
             let result = try? await session.runCommand(command)
@@ -472,7 +564,12 @@ final class SSHSessionManager: ObservableObject, Sendable {
     }
 
     private func activate(session: SSHSession, profileID: UUID, entry: RemoteSessionEntry?) {
-        reconnectTarget = entry.map { AttachTarget(backend: $0.backend, name: $0.name) }
+        reconnectTarget = entry
+        interruption = nil
+        attempt = 0
+        switching = false
+        retryTask?.cancel()
+        retryTask = nil
         pendingAttach = nil
         sessionChoice = nil
         activeSession = session
@@ -489,7 +586,6 @@ final class SSHSessionManager: ObservableObject, Sendable {
         entries: [RemoteSessionEntry],
         missingName: String?
     ) {
-        activeSession = nil
         pendingAttach = PendingAttach(session: session, profileID: profileID, generation: generation)
         sessionChoice = RemoteSessionChoice(profileID: profileID, entries: entries, missingName: missingName)
     }
@@ -499,7 +595,20 @@ final class SSHSessionManager: ObservableObject, Sendable {
         backend: SessionBackendKind,
         name: String
     ) -> RemoteSessionEntry? {
-        entries.first { $0.backend == backend && $0.name == name }
+        let matches = entries.filter { $0.backend == backend && $0.name == name }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    static func match(_ target: RemoteSessionEntry, in entries: [RemoteSessionEntry]) -> RemoteSessionEntry? {
+        let matches = entries.filter { entry in
+            guard entry.backend == target.backend else { return false }
+            switch entry.backend {
+            case .agterm: return entry.targetID == target.targetID
+            case .tmux: return entry.targetID == target.targetID && entry.name == target.name
+            case .zmx: return entry.name == target.name
+            }
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private func createCommand(for backend: SessionBackendKind, name: String) -> String? {

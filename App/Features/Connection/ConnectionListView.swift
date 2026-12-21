@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ConnectionListView: View {
+    let knownHosts: KnownHostsStore
     @ObservedObject var viewModel: ConnectionViewModel
     @ObservedObject var appearanceViewModel: AppearanceViewModel
     var activeProfileID: UUID?
@@ -100,7 +101,8 @@ struct ConnectionListView: View {
             NavigationStack {
                 SettingsView(
                     appearanceViewModel: appearanceViewModel,
-                    keyManagerViewModel: KeyManagerViewModel(keyManager: viewModel.keyManager)
+                    keyManagerViewModel: KeyManagerViewModel(keyManager: viewModel.keyManager),
+                    knownHostsStore: knownHosts
                 )
             }
         }
@@ -131,6 +133,11 @@ struct ConnectionRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let name = profile.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                Text(name)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
             HStack {
                 if isActive {
                     Circle()

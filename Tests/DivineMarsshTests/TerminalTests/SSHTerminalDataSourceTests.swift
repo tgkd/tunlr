@@ -286,3 +286,23 @@ struct SSHTerminalDataSourceTests {
         dataSource.stopOutputFeed()
     }
 }
+
+struct ReviewedPasteTests {
+    @Test func reviewsControlsAndLineBreaks() {
+        #expect(!ReviewedPaste.needsReview("echo hello"))
+        for text in ["a\n", "\rb", "a\t", "\u{1B}", "\u{7F}"] {
+            #expect(ReviewedPaste.needsReview(text))
+        }
+    }
+
+    @Test func sendsOneBatchOnlyWhenAccepted() {
+        func encode(_ text: String, bracketed: Bool = true, confirmed: Bool = false, current: Bool = true) -> Data? {
+            ReviewedPaste.encode(text, bracketed: bracketed, confirmed: confirmed, enter: true, current: current)
+        }
+        #expect(encode("a\u{1B}[201~b", confirmed: true) == nil)
+        #expect(encode("a", current: false) == nil)
+        #expect(encode("a\nb", bracketed: false) == nil)
+        #expect(encode("a\r\nb", bracketed: false, confirmed: true) == Data("a\rb\r".utf8))
+        #expect(encode("a\nb") == Data("\u{1B}[200~a\nb\u{1B}[201~\r".utf8))
+    }
+}

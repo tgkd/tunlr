@@ -144,7 +144,13 @@ struct KeyRow: View {
         let badge = viewModel.keyTypeBadge(for: identity)
         return Label(badge.label, systemImage: badge.icon)
             .font(.caption2)
-            .foregroundStyle(identity.storageType == .secureEnclave ? .blue : .green)
+            .foregroundStyle(badgeColor)
+    }
+
+    private var badgeColor: Color {
+        if viewModel.isUnsupportedKeyType(for: identity) { return .orange }
+        if identity.storageType == .secureEnclave { return .blue }
+        return .green
     }
 }
 

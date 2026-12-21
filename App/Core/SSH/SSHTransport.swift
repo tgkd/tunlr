@@ -248,12 +248,8 @@ final class NIOSSHClientConnection: SSHClientWrapping, @unchecked Sendable {
         onEnd: @escaping @Sendable (SessionTermination) -> Void
     ) async throws -> any SSHShellHandle {
         let mode: SessionChannelHandler.Mode = if let command { .terminalCommand(pty, command) } else { .shell(pty) }
-        do {
-            let childChannel = try await openSessionChannel(mode: mode, onOutput: onOutput, onEnd: onEnd)
-            return NIOSSHShellHandle(channel: childChannel)
-        } catch {
-            throw SSHSessionError.noActiveShell
-        }
+        let childChannel = try await openSessionChannel(mode: mode, onOutput: onOutput, onEnd: onEnd)
+        return NIOSSHShellHandle(channel: childChannel)
     }
 
     func execute(_ command: String) async throws -> CommandResult {
@@ -281,8 +277,9 @@ final class NIOSSHClientConnection: SSHClientWrapping, @unchecked Sendable {
     ) async throws -> Channel {
         let parent = channel
         let ready = parent.eventLoop.makePromise(of: Void.self)
+        let childChannel: Channel
         do {
-            let childChannel = try await parent.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
+            childChannel = try await parent.pipeline.handler(type: NIOSSHHandler.self).flatMap { sshHandler in
                 let created = parent.eventLoop.makePromise(of: Channel.self)
                 sshHandler.createChannel(created, channelType: .session) { child, _ in
                     child.eventLoop.makeCompletedFuture {
@@ -293,12 +290,17 @@ final class NIOSSHClientConnection: SSHClientWrapping, @unchecked Sendable {
                 }
                 return created.futureResult
             }.get()
-            try await ready.futureResult.get()
-            return childChannel
         } catch {
             ready.fail(error)
             throw error
         }
+        do {
+            try await ready.futureResult.get()
+        } catch {
+            childChannel.close(promise: nil)
+            throw error
+        }
+        return childChannel
     }
 }
 
@@ -341,6 +343,7 @@ final class SessionChannelHandler: ChannelInboundHandler {
     private let onOutput: @Sendable (ShellOutput) -> Void
     private let onEnd: @Sendable (SessionTermination) -> Void
     private var pendingReplies = 0
+    private var didBecomeReady = false
     private var termination: SessionTermination = .closedWithoutStatus
 
     init(
@@ -407,6 +410,7 @@ final class SessionChannelHandler: ChannelInboundHandler {
         case is ChannelSuccessEvent:
             pendingReplies -= 1
             if pendingReplies == 0 {
+                didBecomeReady = true
                 ready.succeed(())
             }
         case is ChannelFailureEvent:
@@ -431,7 +435,9 @@ final class SessionChannelHandler: ChannelInboundHandler {
 
     func channelInactive(context: ChannelHandlerContext) {
         ready.fail(SSHSessionError.noActiveShell)
-        onEnd(termination)
+        if didBecomeReady {
+            onEnd(termination)
+        }
         context.fireChannelInactive()
     }
 }

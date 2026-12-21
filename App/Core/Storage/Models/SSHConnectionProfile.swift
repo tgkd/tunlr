@@ -5,6 +5,7 @@ struct SSHConnectionProfile: Codable, Sendable, Identifiable, Equatable {
     static let maximumKeepaliveInterval: TimeInterval = 86_400
 
     let id: UUID
+    var name: String?
     var host: String
     var port: UInt16
     var username: String
@@ -16,6 +17,7 @@ struct SSHConnectionProfile: Codable, Sendable, Identifiable, Equatable {
 
     init(
         id: UUID = UUID(),
+        name: String? = nil,
         host: String,
         port: UInt16 = 22,
         username: String,
@@ -26,6 +28,7 @@ struct SSHConnectionProfile: Codable, Sendable, Identifiable, Equatable {
         sessionAttach: SessionAttachPreference = .shell
     ) {
         self.id = id
+        self.name = name
         self.host = host
         self.port = port
         self.username = username
@@ -39,6 +42,7 @@ struct SSHConnectionProfile: Codable, Sendable, Identifiable, Equatable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
         host = try container.decode(String.self, forKey: .host)
         port = try container.decode(UInt16.self, forKey: .port)
         username = try container.decode(String.self, forKey: .username)

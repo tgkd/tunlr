@@ -87,7 +87,7 @@ struct GettingStartedView: View {
                 TipRow(
                     icon: "keyboard",
                     title: "Keyboard Shortcuts",
-                    detail: "The toolbar above the keyboard has Ctrl, Alt, Esc, Tab, and arrows. Hold Ctrl and type to send control sequences (e.g. Ctrl+C)."
+                    detail: "The key row stays at the bottom of the screen, even with the keyboard hidden. Choose keys in Settings > Keyboard. Tap Ctrl once for the next key or twice to lock it. Slide on the arrow pad and hold to repeat."
                 )
                 TipRow(
                     icon: "mic",

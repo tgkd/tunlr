@@ -1,13 +1,21 @@
 import Foundation
 
-enum KnownHostsStoreError: Error, Equatable {
+enum KnownHostsStoreError: Error, Equatable, LocalizedError {
     case storeUnreadable
+    case storeUnwritable
+
+    var errorDescription: String? {
+        switch self {
+        case .storeUnreadable:
+            return "The known hosts file could not be read. Host verification is blocked until it is repaired or removed."
+        case .storeUnwritable:
+            return "The known hosts file could not be saved. Your change was not applied."
+        }
+    }
 }
 
 actor KnownHostsStore {
     private let fileURL: URL
-    private var hostKeys: [SSHHostKey] = []
-    private let isUnreadable: Bool
 
     init(directory: URL? = nil) throws {
         let dir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -15,14 +23,6 @@ actor KnownHostsStore {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("known_hosts.json")
         self.fileURL = url
-        switch Self.loadFromDisk(url: url) {
-        case .success(let keys):
-            self.hostKeys = keys
-            self.isUnreadable = false
-        case .failure:
-            self.hostKeys = []
-            self.isUnreadable = true
-        }
         Self.excludeFromBackup(url: url)
     }
 
@@ -47,9 +47,22 @@ actor KnownHostsStore {
         }
     }
 
+    private func loadFromDisk() throws -> [SSHHostKey] {
+        switch Self.loadFromDisk(url: fileURL) {
+        case .success(let keys):
+            return keys
+        case .failure:
+            throw KnownHostsStoreError.storeUnreadable
+        }
+    }
+
     private func saveToDisk(_ keys: [SSHHostKey]) throws {
-        let data = try JSONEncoder().encode(keys)
-        try data.write(to: fileURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(keys)
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            throw KnownHostsStoreError.storeUnwritable
+        }
         Self.excludeFromBackup(url: fileURL)
     }
 
@@ -71,14 +84,10 @@ actor KnownHostsStore {
         return canonical
     }
 
-    private func requireReadableStore() throws {
-        guard !isUnreadable else { throw KnownHostsStoreError.storeUnreadable }
-    }
-
     // MARK: - Query
 
     func lookup(hostname: String, port: UInt16, keyType: String) throws -> SSHHostKey? {
-        try requireReadableStore()
+        let hostKeys = try loadFromDisk()
         let target = Self.canonicalHostname(hostname)
         return hostKeys.first {
             Self.canonicalHostname($0.hostname) == target && $0.port == port && $0.keyType == keyType
@@ -89,20 +98,19 @@ actor KnownHostsStore {
     /// host rather than per (host, type), so a server presenting a different
     /// host-key algorithm than the one stored cannot bypass verification.
     func lookupAll(hostname: String, port: UInt16) throws -> [SSHHostKey] {
-        try requireReadableStore()
+        let hostKeys = try loadFromDisk()
         let target = Self.canonicalHostname(hostname)
         return hostKeys.filter { Self.canonicalHostname($0.hostname) == target && $0.port == port }
     }
 
     func allHostKeys() throws -> [SSHHostKey] {
-        try requireReadableStore()
-        return hostKeys
+        try loadFromDisk()
     }
 
     // MARK: - Mutate
 
     func trust(hostKey: SSHHostKey) throws {
-        try requireReadableStore()
+        let hostKeys = try loadFromDisk()
         let canonical = SSHHostKey(
             hostname: Self.canonicalHostname(hostKey.hostname),
             port: hostKey.port,
@@ -119,15 +127,13 @@ actor KnownHostsStore {
         }
         updated.append(canonical)
         try saveToDisk(updated)
-        hostKeys = updated
     }
 
     func revoke(hostname: String, port: UInt16) throws {
-        try requireReadableStore()
+        let hostKeys = try loadFromDisk()
         let target = Self.canonicalHostname(hostname)
         var updated = hostKeys
         updated.removeAll { Self.canonicalHostname($0.hostname) == target && $0.port == port }
         try saveToDisk(updated)
-        hostKeys = updated
     }
 }

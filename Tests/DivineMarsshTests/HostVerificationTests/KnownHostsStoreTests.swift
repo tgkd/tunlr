@@ -140,6 +140,18 @@ final class KnownHostsStoreTests: XCTestCase {
         XCTAssertTrue(all.isEmpty)
     }
 
+    func testRevokeOnlyRemovesMatchingPort() async throws {
+        let store = try makeStore()
+        try await store.trust(hostKey: makeHostKey(hostname: "shared.example", port: 22))
+        try await store.trust(hostKey: makeHostKey(hostname: "shared.example", port: 2222))
+
+        try await store.revoke(hostname: "shared.example", port: 22)
+
+        let all = try await store.allHostKeys()
+        XCTAssertEqual(all.count, 1)
+        XCTAssertEqual(all.first?.port, 2222)
+    }
+
     // MARK: - Persistence across instances
 
     func testPersistenceAcrossInstances() async throws {
@@ -150,6 +162,32 @@ final class KnownHostsStoreTests: XCTestCase {
         let all = try await store2.allHostKeys()
         XCTAssertEqual(all.count, 1)
         XCTAssertEqual(all.first?.hostname, "persistent.host")
+    }
+
+    func testStoreInstancesOnSameDirectorySeeRevocation() async throws {
+        let store1 = try makeStore()
+        let store2 = try makeStore()
+        try await store1.trust(hostKey: makeHostKey(hostname: "sync.example", keyType: "ssh-ed25519"))
+        try await store1.trust(hostKey: makeHostKey(hostname: "sync.example", keyType: "ecdsa-sha2-nistp256"))
+
+        let before = try await store2.lookupAll(hostname: "sync.example", port: 22)
+        XCTAssertEqual(before.count, 2)
+
+        try await store2.revoke(hostname: "sync.example", port: 22)
+
+        let after = try await store1.lookupAll(hostname: "sync.example", port: 22)
+        XCTAssertTrue(after.isEmpty)
+    }
+
+    func testSeparateDirectoriesAreIsolated() async throws {
+        let storeA = try KnownHostsStore(directory: tempDir.appendingPathComponent("A", isDirectory: true))
+        let storeB = try KnownHostsStore(directory: tempDir.appendingPathComponent("B", isDirectory: true))
+        try await storeA.trust(hostKey: makeHostKey(hostname: "isolated.example"))
+
+        let allA = try await storeA.allHostKeys()
+        let allB = try await storeB.allHostKeys()
+        XCTAssertEqual(allA.count, 1)
+        XCTAssertTrue(allB.isEmpty)
     }
 
     // MARK: - Mismatch detection
@@ -236,6 +274,86 @@ final class KnownHostsStoreTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? KnownHostsStoreError, .storeUnreadable)
         }
+
+        do {
+            try await store.revoke(hostname: "example.com", port: 22)
+            XCTFail("Expected revoke to fail closed")
+        } catch {
+            XCTAssertEqual(error as? KnownHostsStoreError, .storeUnreadable)
+        }
+
+        let preserved = try Data(contentsOf: fileURL)
+        XCTAssertEqual(String(data: preserved, encoding: .utf8), "{ not json")
+    }
+
+    func testKnownHostsSettingsViewModelLoadsAndRemovesAllKeyTypesForHostPort() async throws {
+        let store = try makeStore()
+        let firstSeen = Date(timeIntervalSince1970: 1_700_000_000)
+        let edKey = SSHHostKey(
+            hostname: "multi.example.com", port: 22, keyType: "ssh-ed25519",
+            publicKeyData: Data([1]), fingerprint: "SHA256:ed", firstSeenDate: firstSeen
+        )
+        let ecKey = SSHHostKey(
+            hostname: "multi.example.com", port: 22, keyType: "ecdsa-sha2-nistp256",
+            publicKeyData: Data([2]), fingerprint: "SHA256:ec", firstSeenDate: firstSeen
+        )
+        let otherKey = SSHHostKey(
+            hostname: "other.example.com", port: 2222, keyType: "ssh-ed25519",
+            publicKeyData: Data([3]), fingerprint: "SHA256:other", firstSeenDate: firstSeen
+        )
+        try await store.trust(hostKey: edKey)
+        try await store.trust(hostKey: ecKey)
+        try await store.trust(hostKey: otherKey)
+
+        let vm = await MainActor.run { KnownHostsSettingsViewModel(store: store) }
+        await vm.load()
+
+        let loaded = await vm.keys
+        let loadError = await vm.errorMessage
+        XCTAssertNil(loadError)
+        XCTAssertEqual(loaded.count, 3)
+        XCTAssertEqual(Set(loaded.map(\.fingerprint)), Set(["SHA256:ed", "SHA256:ec", "SHA256:other"]))
+        XCTAssertEqual(loaded.first?.firstSeenDate, firstSeen)
+        XCTAssertEqual(loaded.filter { $0.hostname == "multi.example.com" }.map(\.keyType), ["ecdsa-sha2-nistp256", "ssh-ed25519"])
+        XCTAssertEqual(KnownHostsSettingsViewModel.hostPortLabel(edKey), "multi.example.com:22")
+        XCTAssertEqual(
+            KnownHostsSettingsViewModel.hostPortLabel(makeHostKey(hostname: "::1")),
+            "[::1]:22"
+        )
+
+        let warning = KnownHostsSettingsViewModel.removalWarning(hostname: "multi.example.com", port: 22)
+        XCTAssertTrue(warning.contains("multi.example.com:22"))
+        XCTAssertTrue(warning.contains("every trusted key type"))
+        XCTAssertTrue(warning.contains("next connection will trust"))
+
+        await vm.remove(hostname: "multi.example.com", port: 22)
+
+        let remaining = await vm.keys
+        let removeError = await vm.errorMessage
+        XCTAssertNil(removeError)
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertEqual(remaining.first?.hostname, "other.example.com")
+        let removed = try await store.lookupAll(hostname: "multi.example.com", port: 22)
+        XCTAssertTrue(removed.isEmpty)
+    }
+
+    func testKnownHostsSettingsViewModelSurfacesUnreadableStoreError() async throws {
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let fileURL = tempDir.appendingPathComponent("known_hosts.json")
+        try Data("{ not json".utf8).write(to: fileURL)
+
+        let store = try makeStore()
+        let vm = await MainActor.run { KnownHostsSettingsViewModel(store: store) }
+        await vm.load()
+
+        let loaded = await vm.keys
+        let loadError = await vm.errorMessage
+        XCTAssertTrue(loaded.isEmpty)
+        XCTAssertEqual(loadError, KnownHostsStoreError.storeUnreadable.errorDescription)
+
+        await vm.remove(hostname: "example.com", port: 22)
+        let removeError = await vm.errorMessage
+        XCTAssertEqual(removeError, KnownHostsStoreError.storeUnreadable.errorDescription)
 
         let preserved = try Data(contentsOf: fileURL)
         XCTAssertEqual(String(data: preserved, encoding: .utf8), "{ not json")

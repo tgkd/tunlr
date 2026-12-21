@@ -7,7 +7,7 @@ struct TerminalAppearance: Codable, Sendable, Equatable {
     var cursorStyle: TerminalCursorStyle = .block
     var cursorBlink: Bool = true
     var scrollbackSize: ScrollbackSize = .lines5K
-    var toolbarButtons: [ToolbarButtonKind] = [.esc, .ctrl, .tab]
+    var toolbarButtons: [ToolbarButtonKind] = TerminalAppearance.defaultToolbarButtons
     var enabledShortcutPacks: [ShortcutPackID] = [.shell]
     var favoriteShortcuts: [Shortcut] = []
     var customizedPacks: [ShortcutPackID: [Shortcut]] = [:]
@@ -18,6 +18,7 @@ struct TerminalAppearance: Codable, Sendable, Equatable {
     var allowRemoteClipboardWrite: Bool = false
 
     static let fontSizeRange: ClosedRange<CGFloat> = 8...24
+    static let defaultToolbarButtons: [ToolbarButtonKind] = [.esc, .ctrl, .tab, .shiftTab]
 
     func shortcuts(for packID: ShortcutPackID) -> [Shortcut] {
         customizedPacks[packID] ?? ShortcutPackCatalog.shortcuts(for: packID)
@@ -33,7 +34,7 @@ struct TerminalAppearance: Codable, Sendable, Equatable {
         cursorStyle = try container.decodeIfPresent(TerminalCursorStyle.self, forKey: .cursorStyle) ?? .block
         cursorBlink = try container.decodeIfPresent(Bool.self, forKey: .cursorBlink) ?? true
         scrollbackSize = try container.decodeIfPresent(ScrollbackSize.self, forKey: .scrollbackSize) ?? .lines5K
-        toolbarButtons = try container.decodeIfPresent([ToolbarButtonKind].self, forKey: .toolbarButtons) ?? [.esc, .ctrl, .tab]
+        toolbarButtons = try container.decodeIfPresent([ToolbarButtonKind].self, forKey: .toolbarButtons) ?? TerminalAppearance.defaultToolbarButtons
         enabledShortcutPacks = try container.decodeIfPresent([ShortcutPackID].self, forKey: .enabledShortcutPacks) ?? [.shell]
         favoriteShortcuts = try container.decodeIfPresent([Shortcut].self, forKey: .favoriteShortcuts) ?? []
         customizedPacks = try container.decodeIfPresent([ShortcutPackID: [Shortcut]].self, forKey: .customizedPacks) ?? [:]

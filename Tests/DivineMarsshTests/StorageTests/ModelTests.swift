@@ -166,6 +166,53 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(decoded.toolbarButtons, [.alt, .arrowLeft])
     }
 
+    func testAppearanceDefaultsIncludeShiftTab() throws {
+        XCTAssertEqual(TerminalAppearance().toolbarButtons, [.esc, .ctrl, .tab, .shiftTab])
+        let decoded = try decoder.decode(TerminalAppearance.self, from: Data("{}".utf8))
+        XCTAssertEqual(decoded.toolbarButtons, TerminalAppearance.defaultToolbarButtons)
+        XCTAssertEqual(decoded.toolbarButtons, [.esc, .ctrl, .tab, .shiftTab])
+    }
+
+    func testAppearance16DecodingPreservesCustomOrderThemeShortcutsAndFavorites() throws {
+        let json = #"""
+        {
+          "fontName": "firaCode",
+          "fontSize": 18,
+          "themeName": "dracula",
+          "cursorStyle": "bar",
+          "cursorBlink": false,
+          "scrollbackSize": 10000,
+          "toolbarButtons": ["slash", "arrowLeft", "ctrl", "esc", "tab", "alt", "arrowUp"],
+          "enabledShortcutPacks": ["vim", "shell"],
+          "favoriteShortcuts": [
+            {"label": "Save", "shortcutDisplay": ":w", "icon": "square.and.arrow.down", "bytes": [27, 58, 119, 13]}
+          ],
+          "customizedPacks": [
+            "shell", [
+              {"label": "Custom", "shortcutDisplay": "Ctrl+X", "icon": "star", "bytes": [24]}
+            ]
+          ]
+        }
+        """#
+        let decoded = try decoder.decode(TerminalAppearance.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.fontName, .firaCode)
+        XCTAssertEqual(decoded.fontSize, 18)
+        XCTAssertEqual(decoded.themeName, .dracula)
+        XCTAssertEqual(decoded.cursorStyle, .bar)
+        XCTAssertFalse(decoded.cursorBlink)
+        XCTAssertEqual(decoded.scrollbackSize, .lines10K)
+        XCTAssertEqual(decoded.toolbarButtons, [.slash, .arrowLeft, .ctrl, .esc, .tab, .alt, .arrowUp])
+        XCTAssertEqual(decoded.enabledShortcutPacks, [.vim, .shell])
+        let favorite = Shortcut(label: "Save", shortcutDisplay: ":w", icon: "square.and.arrow.down", bytes: [27, 58, 119, 13])
+        XCTAssertEqual(decoded.favoriteShortcuts, [favorite])
+        let custom = Shortcut(label: "Custom", shortcutDisplay: "Ctrl+X", icon: "star", bytes: [24])
+        XCTAssertEqual(decoded.shortcuts(for: .shell), [custom])
+        XCTAssertEqual(decoded.shortcuts(for: .vim), ShortcutPackCatalog.shortcuts(for: .vim))
+        XCTAssertFalse(decoded.useMetalRenderer)
+        XCTAssertFalse(decoded.preventDeviceSleepWhileConnected)
+        XCTAssertFalse(decoded.allowRemoteClipboardWrite)
+    }
+
     // MARK: - Sendable conformance (compile-time check)
 
     func testModelsSendable() {

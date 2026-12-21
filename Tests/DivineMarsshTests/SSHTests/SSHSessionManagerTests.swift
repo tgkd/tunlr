@@ -217,7 +217,7 @@ struct SSHSessionManagerLifecycleTests {
         #expect(manager.activeSession != nil)
     }
 
-    @Test @MainActor func foregroundWithoutAutoReconnectGoesIdle() async throws {
+    @Test @MainActor func foregroundWithoutAutoReconnectKeepsScreen() async throws {
         let (manager, _, _, _) = try makeManager()
         let profile = makeTestProfile(autoReconnect: false)
 
@@ -226,11 +226,13 @@ struct SSHSessionManagerLifecycleTests {
         await manager.handleBackgroundExpiration()
         await manager.handleScenePhaseChange(.active)
 
-        #expect(manager.state == .idle)
-        #expect(manager.activeSession == nil)
+        #expect(manager.state == .reconnecting(profileID: profile.id))
+        #expect(manager.activeSession != nil)
+        #expect(!manager.canSend)
+        await manager.disconnect()
     }
 
-    @Test @MainActor func foregroundWithNoNetworkGoesIdle() async throws {
+    @Test @MainActor func foregroundWithNoNetworkKeepsScreen() async throws {
         let (manager, _, networkProvider, _) = try makeManager()
         let profile = makeTestProfile(autoReconnect: true)
 
@@ -241,8 +243,10 @@ struct SSHSessionManagerLifecycleTests {
         networkProvider.isSatisfied = false
         await manager.handleScenePhaseChange(.active)
 
-        #expect(manager.state == .idle)
-        #expect(manager.activeSession == nil)
+        #expect(manager.state == .reconnecting(profileID: profile.id))
+        #expect(manager.activeSession != nil)
+        #expect(!manager.canSend)
+        await manager.disconnect()
     }
 
     @Test @MainActor func backgroundWhenIdleIsNoOp() async throws {

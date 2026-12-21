@@ -280,6 +280,7 @@ struct KeyManagerViewModelBadgeTests {
 
         #expect(badge.label == "Ed25519")
         #expect(badge.icon == "key")
+        #expect(!vm.isUnsupportedKeyType(for: identity))
     }
 
     @Test @MainActor func rsaBadge() async throws {
@@ -288,7 +289,9 @@ struct KeyManagerViewModelBadgeTests {
 
         let badge = vm.keyTypeBadge(for: identity)
 
-        #expect(badge.label == "RSA")
+        #expect(badge.label == "RSA (unsupported)")
+        #expect(badge.icon == "exclamationmark.triangle")
+        #expect(vm.isUnsupportedKeyType(for: identity))
     }
 
     @Test @MainActor func ecdsaBadge() async throws {

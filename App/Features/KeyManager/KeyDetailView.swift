@@ -15,6 +15,14 @@ struct KeyDetailView: View {
                 LabeledContent("Type", value: identity.keyType)
                 LabeledContent("Storage", value: identity.storageType == .secureEnclave ? "Secure Enclave" : "Keychain")
                 LabeledContent("Created", value: identity.createdAt, format: .dateTime)
+                if viewModel.isUnsupportedKeyType(for: identity) {
+                    Label(
+                        "Unsupported key type. This key cannot be used for authentication. Delete it and import an OpenSSH Ed25519 or ECDSA key in PEM format.",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                }
             }
 
             Section("Fingerprint") {

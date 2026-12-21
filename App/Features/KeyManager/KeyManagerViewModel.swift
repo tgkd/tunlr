@@ -105,6 +105,11 @@ class KeyManagerViewModel: ObservableObject {
         return blob
     }
 
+    func isUnsupportedKeyType(for identity: SSHIdentity) -> Bool {
+        identity.storageType == .keychain
+            && !KeychainKeyManager.authenticatableKeyTypes.contains(identity.keyType)
+    }
+
     func keyTypeBadge(for identity: SSHIdentity) -> (label: String, icon: String) {
         switch identity.storageType {
         case .secureEnclave:
@@ -114,7 +119,7 @@ class KeyManagerViewModel: ObservableObject {
             case "ssh-ed25519":
                 return ("Ed25519", "key")
             case "ssh-rsa":
-                return ("RSA", "key")
+                return ("RSA (unsupported)", "exclamationmark.triangle")
             case let type where type.hasPrefix("ecdsa-"):
                 return ("ECDSA", "key")
             default:

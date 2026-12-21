@@ -14,6 +14,7 @@ enum ToolbarButtonKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case dash
     case tilde
     case slash
+    case shiftTab
 
     var id: String { rawValue }
 
@@ -32,6 +33,7 @@ enum ToolbarButtonKind: String, Codable, Sendable, CaseIterable, Identifiable {
         case .dash: return "-"
         case .tilde: return "~"
         case .slash: return "/"
+        case .shiftTab: return "\u{21E7}Tab"
         }
     }
 
@@ -57,24 +59,30 @@ enum ToolbarButtonKind: String, Codable, Sendable, CaseIterable, Identifiable {
         case .dash: return "Dash -"
         case .tilde: return "Tilde ~"
         case .slash: return "Slash /"
+        case .shiftTab: return "Shift-Tab"
         }
     }
 
     var bytes: [UInt8]? {
+        bytes(applicationCursor: false)
+    }
+
+    func bytes(applicationCursor: Bool) -> [UInt8]? {
         switch self {
         case .esc: return [0x1b]
         case .ctrl: return nil
         case .alt: return nil
         case .tab: return [0x09]
-        case .arrowUp: return [0x1b, 0x5b, 0x41]
-        case .arrowDown: return [0x1b, 0x5b, 0x42]
-        case .arrowRight: return [0x1b, 0x5b, 0x43]
-        case .arrowLeft: return [0x1b, 0x5b, 0x44]
+        case .arrowUp: return applicationCursor ? [0x1b, 0x4f, 0x41] : [0x1b, 0x5b, 0x41]
+        case .arrowDown: return applicationCursor ? [0x1b, 0x4f, 0x42] : [0x1b, 0x5b, 0x42]
+        case .arrowRight: return applicationCursor ? [0x1b, 0x4f, 0x43] : [0x1b, 0x5b, 0x43]
+        case .arrowLeft: return applicationCursor ? [0x1b, 0x4f, 0x44] : [0x1b, 0x5b, 0x44]
         case .enter: return [0x0d]
         case .pipe: return [0x7c]
         case .dash: return [0x2d]
         case .tilde: return [0x7e]
         case .slash: return [0x2f]
+        case .shiftTab: return [0x1b, 0x5b, 0x5a]
         }
     }
 

@@ -7,6 +7,7 @@ struct ConnectionEditorView: View {
 
     @Environment(\.dismiss) private var dismiss
 
+    @State private var name: String = ""
     @State private var host: String = ""
     @State private var portString: String = "22"
     @State private var username: String = ""
@@ -84,6 +85,9 @@ struct ConnectionEditorView: View {
 
     private var connectionSection: some View {
         Section("Connection") {
+            TextField("Name (optional)", text: $name)
+                .autocorrectionDisabled()
+
             TextField("Hostname or IP", text: $host)
                 .textContentType(.URL)
                 .autocorrectionDisabled()
@@ -255,6 +259,7 @@ struct ConnectionEditorView: View {
     // MARK: - Actions
 
     private func loadProfile(_ profile: SSHConnectionProfile) {
+        name = profile.name ?? ""
         host = profile.host
         portString = String(profile.port)
         username = profile.username
@@ -317,6 +322,7 @@ struct ConnectionEditorView: View {
             do {
                 let keepalive = TimeInterval(keepaliveIntervalString) ?? 60
                 if var existing = existingProfile {
+                    existing.name = name
                     existing.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
                     existing.port = port
                     existing.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -332,6 +338,7 @@ struct ConnectionEditorView: View {
                         host: host,
                         port: port,
                         username: username,
+                        name: name,
                         authMethod: authMethod,
                         password: pw,
                         autoReconnect: autoReconnect,

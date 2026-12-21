@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Network
 @testable import DivineMarssh
 
 // MARK: - Mock Types
@@ -15,6 +16,8 @@ final class MockSSHClient: SSHClientWrapping, @unchecked Sendable {
     var lastOnEnd: (@Sendable (SessionTermination) -> Void)?
     var executedCommands: [String] = []
     var commandResults: [String: CommandResult] = [:]
+    var openShellError: Error?
+    var executeError: Error?
 
     func close() async throws {
         isConnected = false
@@ -27,6 +30,7 @@ final class MockSSHClient: SSHClientWrapping, @unchecked Sendable {
 
     func execute(_ command: String) async throws -> CommandResult {
         executedCommands.append(command)
+        if let executeError { throw executeError }
         return commandResults[command] ?? CommandResult(stdout: Data(), stderr: Data(), termination: .exited(status: 0))
     }
 
@@ -36,6 +40,7 @@ final class MockSSHClient: SSHClientWrapping, @unchecked Sendable {
         onOutput: @escaping @Sendable (ShellOutput) -> Void,
         onEnd: @escaping @Sendable (SessionTermination) -> Void
     ) async throws -> any SSHShellHandle {
+        if let openShellError { throw openShellError }
         shellOpened = true
         lastPTY = pty
         lastCommand = command
@@ -51,12 +56,18 @@ final class MockSSHClient: SSHClientWrapping, @unchecked Sendable {
             callback()
         }
     }
+
+    func simulateEnd(_ termination: SessionTermination) {
+        lastOnEnd?(termination)
+    }
 }
 
 final class MockShellHandle: SSHShellHandle, @unchecked Sendable {
     var writtenData: [Data] = []
     var windowChanges: [(cols: Int, rows: Int, pixelWidth: Int, pixelHeight: Int)] = []
     var cancelled = false
+    var writeError: Error?
+    var windowChangeError: Error?
     let onOutput: @Sendable (ShellOutput) -> Void
     let onEnd: @Sendable (SessionTermination) -> Void
 
@@ -69,10 +80,12 @@ final class MockShellHandle: SSHShellHandle, @unchecked Sendable {
     }
 
     func write(_ data: Data) async throws {
+        if let writeError { throw writeError }
         writtenData.append(data)
     }
 
     func changeWindowSize(cols: Int, rows: Int, pixelWidth: Int, pixelHeight: Int) async throws {
+        if let windowChangeError { throw windowChangeError }
         windowChanges.append((cols: cols, rows: rows, pixelWidth: pixelWidth, pixelHeight: pixelHeight))
     }
 
@@ -122,6 +135,24 @@ struct MockConnectionHandler: SSHConnectionHandling {
         }
         return clientToReturn
     }
+}
+
+enum TestTransportError: Error, Equatable {
+    case connectFailed
+    case openShellFailed
+    case writeFailed
+    case resizeFailed
+    case commandFailed
+}
+
+private func waitForSessionEnd(_ session: SSHSession) async -> SSHSessionEndReason? {
+    for _ in 0..<100 {
+        if await session.connectionState == .disconnected {
+            return await session.endReason
+        }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return await session.endReason
 }
 
 // MARK: - ConnectionState Tests
@@ -453,5 +484,320 @@ struct HostKeyValidatorAdapterTests {
         let data = Data([0x00, 0x00, 0x00, 0x20])
         let result = HostKeyValidatorAdapter.extractKeyType(from: data)
         #expect(result == "unknown")
+    }
+}
+
+
+struct SSHSessionEndReasonTests {
+    private func makeProfile() -> SSHConnectionProfile {
+        SSHConnectionProfile(
+            host: "test.example.com",
+            port: 22,
+            username: "testuser",
+            authMethod: .password
+        )
+    }
+
+    private func makeConnectedSession(client: MockSSHClient) async throws -> SSHSession {
+        let session = SSHSession(connectionHandler: MockConnectionHandler(client: client))
+        try await session.connect(profile: makeProfile())
+        return session
+    }
+
+    @Test func userDisconnectSetsEndReason() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+
+        await session.disconnect()
+
+        let reason = await session.endReason
+        #expect(reason == .userDisconnect)
+    }
+
+    @Test func backgroundExpirationSetsEndReason() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+
+        await session.disconnect(reason: .backgroundExpiration)
+
+        let reason = await session.endReason
+        #expect(reason == .backgroundExpiration)
+    }
+
+    @Test func remoteExitStatusSetsEndReason() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+        _ = try await session.openShellChannel()
+
+        client.simulateEnd(.exited(status: 42))
+
+        let reason = await waitForSessionEnd(session)
+        #expect(reason == .remoteExit(.status(42)))
+        let termination = await session.lastTermination
+        #expect(termination == .exited(status: 42))
+    }
+
+    @Test func remoteExitSignalSetsEndReason() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+        _ = try await session.openShellChannel()
+
+        client.simulateEnd(.signaled(name: "TERM"))
+
+        let reason = await waitForSessionEnd(session)
+        #expect(reason == .remoteExit(.signal("TERM")))
+    }
+
+    @Test func closedWithoutStatusIsUnknownNotTransportLoss() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+        _ = try await session.openShellChannel()
+
+        client.simulateEnd(.closedWithoutStatus)
+
+        let reason = await waitForSessionEnd(session)
+        #expect(reason == .unknown)
+        #expect(reason != .transportLoss(nil))
+    }
+
+    @Test func failedTerminationIsTransportLossWithMessage() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+        _ = try await session.openShellChannel()
+
+        client.simulateEnd(.failed("channel reset"))
+
+        let reason = await waitForSessionEnd(session)
+        #expect(reason == .transportLoss("channel reset"))
+    }
+
+    @Test func transportDisconnectSetsTransportLoss() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+
+        client.simulateDisconnect()
+
+        let reason = await waitForSessionEnd(session)
+        #expect(reason == .transportLoss(nil))
+    }
+
+    @Test func disconnectAfterRemoteExitDoesNotOverwriteReason() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+        _ = try await session.openShellChannel()
+        client.simulateEnd(.exited(status: 1))
+        _ = await waitForSessionEnd(session)
+
+        await session.disconnect()
+
+        let reason = await session.endReason
+        #expect(reason == .remoteExit(.status(1)))
+    }
+
+    @Test func reconnectClearsPreviousEndReason() async throws {
+        let client = MockSSHClient()
+        let session = try await makeConnectedSession(client: client)
+        await session.disconnect()
+        let firstReason = await session.endReason
+        #expect(firstReason == .userDisconnect)
+
+        try await session.connect(profile: makeProfile())
+
+        let resetReason = await session.endReason
+        #expect(resetReason == nil)
+    }
+}
+
+
+struct SSHSessionErrorPropagationTests {
+    private func makeProfile() -> SSHConnectionProfile {
+        SSHConnectionProfile(
+            host: "test.example.com",
+            port: 22,
+            username: "testuser",
+            authMethod: .password
+        )
+    }
+
+    @Test func connectPropagatesUnderlyingError() async {
+        let session = SSHSession(connectionHandler: MockConnectionHandler(error: TestTransportError.connectFailed))
+
+        do {
+            try await session.connect(profile: makeProfile())
+            Issue.record("Expected error")
+        } catch {
+            #expect((error as? TestTransportError) == .connectFailed)
+        }
+        let reason = await session.endReason
+        #expect(reason == nil)
+    }
+
+    @Test func openShellPropagatesClientError() async throws {
+        let client = MockSSHClient()
+        client.openShellError = TestTransportError.openShellFailed
+        let session = SSHSession(connectionHandler: MockConnectionHandler(client: client))
+        try await session.connect(profile: makeProfile())
+
+        do {
+            _ = try await session.openShellChannel()
+            Issue.record("Expected error")
+        } catch {
+            #expect((error as? TestTransportError) == .openShellFailed)
+        }
+        let state = await session.connectionState
+        #expect(state == .connected)
+    }
+
+    @Test func writePropagatesShellError() async throws {
+        let client = MockSSHClient()
+        let session = SSHSession(connectionHandler: MockConnectionHandler(client: client))
+        try await session.connect(profile: makeProfile())
+        _ = try await session.openShellChannel()
+        client.lastHandle?.writeError = TestTransportError.writeFailed
+
+        do {
+            try await session.write(Data("test".utf8))
+            Issue.record("Expected error")
+        } catch {
+            #expect((error as? TestTransportError) == .writeFailed)
+        }
+    }
+
+    @Test func windowChangePropagatesShellErrorAndKeepsPTY() async throws {
+        let client = MockSSHClient()
+        let session = SSHSession(connectionHandler: MockConnectionHandler(client: client))
+        try await session.connect(profile: makeProfile())
+        _ = try await session.openShellChannel()
+        client.lastHandle?.windowChangeError = TestTransportError.resizeFailed
+
+        do {
+            try await session.sendWindowChange(cols: 200, rows: 50)
+            Issue.record("Expected error")
+        } catch {
+            #expect((error as? TestTransportError) == .resizeFailed)
+        }
+        let pty = await session.ptyConfiguration
+        #expect(pty.cols == 80)
+        #expect(pty.rows == 24)
+    }
+
+    @Test func runCommandPropagatesClientError() async throws {
+        let client = MockSSHClient()
+        client.executeError = TestTransportError.commandFailed
+        let session = SSHSession(connectionHandler: MockConnectionHandler(client: client))
+        try await session.connect(profile: makeProfile())
+
+        do {
+            _ = try await session.runCommand("echo test")
+            Issue.record("Expected error")
+        } catch {
+            #expect((error as? TestTransportError) == .commandFailed)
+        }
+    }
+}
+
+
+private struct SecretBearingError: LocalizedError {
+    var errorDescription: String? {
+        "password=supersecret key=PRIVATE-KEY-DATA"
+    }
+}
+
+struct SSHConnectionErrorPresentationTests {
+    @Test func dnsFailureIsClassified() {
+        let presentation = SSHConnectionErrorPresentation(error: NWError.dns(-65554))
+        #expect(presentation.kind == .dns)
+        #expect(presentation.isRetryable)
+        #expect(!presentation.nextStep.isEmpty)
+    }
+
+    @Test func refusedFailureIsClassified() {
+        let presentation = SSHConnectionErrorPresentation(error: NWError.posix(.ECONNREFUSED))
+        #expect(presentation.kind == .refused)
+        #expect(presentation.isRetryable)
+    }
+
+    @Test func timeoutFailureIsClassified() {
+        let error = NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT))
+        let presentation = SSHConnectionErrorPresentation(error: error)
+        #expect(presentation.kind == .timeout)
+        #expect(presentation.isRetryable)
+    }
+
+    @Test func offlineFailureIsClassified() {
+        let presentation = SSHConnectionErrorPresentation(error: NWError.posix(.ENETUNREACH))
+        #expect(presentation.kind == .offline)
+        #expect(presentation.isRetryable)
+    }
+
+    @Test func urlErrorFallbacksAreClassified() {
+        let dns = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost)
+        let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        #expect(SSHConnectionErrorPresentation(error: dns).kind == .dns)
+        #expect(SSHConnectionErrorPresentation(error: offline).kind == .offline)
+    }
+
+    @Test func wrappedUnderlyingErrorIsClassified() {
+        let underlying = NSError(domain: NSPOSIXErrorDomain, code: Int(ECONNREFUSED))
+        let wrapped = NSError(domain: "NIOConnectionError", code: 1, userInfo: [NSUnderlyingErrorKey: underlying])
+        #expect(SSHConnectionErrorPresentation(error: wrapped).kind == .refused)
+    }
+
+    @Test func authenticationFailureIsNotRetryable() {
+        let presentation = SSHConnectionErrorPresentation(error: SSHSessionError.authenticationFailed)
+        #expect(presentation.kind == .authentication)
+        #expect(!presentation.isRetryable)
+    }
+
+    @Test func unsupportedKeyIsNotRetryable() {
+        let presentation = SSHConnectionErrorPresentation(error: SSHSessionError.unsupportedKeyType("ssh-dss"))
+        #expect(presentation.kind == .unsupportedKey)
+        #expect(!presentation.isRetryable)
+        #expect(!presentation.message.contains("ssh-dss"))
+    }
+
+    @Test func hostKeyChangeHasNextStepAndNoPrivateData() {
+        let error = HostKeyVerificationError.mismatch(
+            existingFingerprint: "SHA256:private-existing-fingerprint",
+            newFingerprint: "SHA256:private-new-fingerprint"
+        )
+        let presentation = SSHConnectionErrorPresentation(error: error)
+
+        #expect(presentation.kind == .hostKeyChanged)
+        #expect(!presentation.isRetryable)
+        #expect(presentation.nextStep.contains("fingerprint"))
+        for text in [presentation.title, presentation.message, presentation.nextStep] {
+            #expect(!text.contains("private-existing-fingerprint"))
+            #expect(!text.contains("private-new-fingerprint"))
+        }
+    }
+
+    @Test func unknownErrorDoesNotExposeRawDescription() {
+        let presentation = SSHConnectionErrorPresentation(error: SecretBearingError())
+
+        #expect(presentation.kind == .unknown)
+        #expect(!presentation.isRetryable)
+        for text in [presentation.title, presentation.message, presentation.nextStep] {
+            #expect(!text.contains("supersecret"))
+            #expect(!text.contains("PRIVATE-KEY-DATA"))
+        }
+    }
+
+    @Test func presentationIsStableAcrossInitialAndRetryMapping() {
+        let error = SSHSessionError.authenticationFailed
+        let initial = SSHConnectionErrorPresentation(error: error)
+        let retry = SSHConnectionErrorPresentation.presentation(for: error)
+        #expect(initial == retry)
+    }
+
+    @Test func retryabilityMatchesKind() {
+        let retryable: [SSHConnectionFailureKind] = [.dns, .refused, .timeout, .offline]
+        let nonRetryable: [SSHConnectionFailureKind] = [.authentication, .unsupportedKey, .hostKeyChanged, .unknown]
+        for kind in retryable {
+            #expect(SSHConnectionErrorPresentation(kind: kind).isRetryable)
+        }
+        for kind in nonRetryable {
+            #expect(!SSHConnectionErrorPresentation(kind: kind).isRetryable)
+        }
     }
 }

@@ -154,6 +154,13 @@ struct KeychainKeyManagerTests {
         }
     }
 
+    @Test func parsePEMRejectsLegacyRSAPEMHeader() {
+        let pem = Data("-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n".utf8)
+        #expect(throws: KeychainKeyManager.KeychainKeyError.unsupportedKeyType("ssh-rsa")) {
+            try KeychainKeyManager.parsePEM(pem)
+        }
+    }
+
     // MARK: - Key Import/Load/Delete
 
     @Test func importKeyCreatesIdentity() async throws {
@@ -167,6 +174,67 @@ struct KeychainKeyManagerTests {
         #expect(identity.keyType == "ssh-ed25519")
         #expect(identity.label == "test key")
         #expect(identity.storageType == .keychain)
+    }
+
+    @Test func importKeyRejectsRSAPrivateKeyWithSpecificMessage() async throws {
+        let (manager, tempDir) = try Self.createTestManager()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let pem = Self.buildFakeRSAPEM()
+        await #expect(throws: KeychainKeyManager.KeychainKeyError.unsupportedKeyType("ssh-rsa")) {
+            try await manager.importKey(pemData: pem, label: "rsa")
+        }
+
+        let error = KeychainKeyManager.KeychainKeyError.unsupportedKeyType("ssh-rsa")
+        let message = error.errorDescription ?? ""
+        #expect(message.contains("OpenSSH"))
+        #expect(message.contains("PEM"))
+        let localized = (error as Error).localizedDescription
+        #expect(localized.contains("OpenSSH"))
+        #expect(localized.contains("PEM"))
+
+        let keys = await manager.listKeys()
+        #expect(keys.isEmpty)
+    }
+
+    @Test func existingStoredRSAIdentityRemainsListedAndDeletable() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KeychainKeyManagerTest-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let identity = SSHIdentity(
+            id: UUID(),
+            label: "legacy rsa",
+            keyType: "ssh-rsa",
+            publicKeyData: Data(repeating: 0xAB, count: 32),
+            createdAt: Date(),
+            storageType: .keychain
+        )
+        let metadataURL = tempDir.appendingPathComponent("imported-keys.json")
+        try JSONEncoder().encode([identity]).write(to: metadataURL)
+
+        let serviceName = "com.divinemarssh.test.\(UUID().uuidString)"
+        let manager = try KeychainKeyManager(
+            directory: tempDir,
+            keychainServiceName: serviceName,
+            useBiometricProtection: false
+        )
+
+        let listed = await manager.listKeys()
+        #expect(listed == [identity])
+
+        await manager.deleteKey(id: identity.id)
+        let afterDelete = await manager.listKeys()
+        #expect(afterDelete.isEmpty)
+
+        let reloaded = try KeychainKeyManager(
+            directory: tempDir,
+            keychainServiceName: serviceName,
+            useBiometricProtection: false
+        )
+        let reloadedKeys = await reloaded.listKeys()
+        #expect(reloadedKeys.isEmpty)
     }
 
     @Test func importKeyAppearsInList() async throws {

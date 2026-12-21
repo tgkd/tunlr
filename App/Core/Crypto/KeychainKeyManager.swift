@@ -136,7 +136,7 @@ struct RSAKeyComponents: Codable, Sendable {
 
 actor KeychainKeyManager {
 
-    enum KeychainKeyError: Error, Equatable {
+    enum KeychainKeyError: Error, Equatable, LocalizedError {
         case invalidPEMFormat
         case unsupportedKeyType(String)
         case passphraseRequired
@@ -144,6 +144,28 @@ actor KeychainKeyManager {
         case keyNotFound
         case keychainError(OSStatus)
         case invalidKeyData
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidPEMFormat:
+                return "The file is not a valid PEM private key."
+            case .unsupportedKeyType(let keyType):
+                if keyType == "ssh-rsa" {
+                    return "RSA private keys are not supported. Import an Ed25519 or ECDSA P-256 private key in OpenSSH format (PEM) instead."
+                }
+                return "Unsupported key type \"\(keyType)\". Import an Ed25519 or ECDSA P-256 private key in OpenSSH format (PEM)."
+            case .passphraseRequired:
+                return "This private key is encrypted. Enter its passphrase to import it."
+            case .decryptionFailed:
+                return "Could not decrypt the private key. Check the passphrase and try again."
+            case .keyNotFound:
+                return "The requested key could not be found."
+            case .keychainError(let status):
+                return "Could not save the key to the Keychain (error \(status))."
+            case .invalidKeyData:
+                return "The private key data is invalid or corrupted."
+            }
+        }
     }
 
     private let keychainServiceName: String
@@ -238,6 +260,9 @@ actor KeychainKeyManager {
             throw KeychainKeyError.invalidPEMFormat
         }
         let headerLine = lines[headerIndex]
+        if headerLine.contains("RSA PRIVATE KEY") {
+            throw KeychainKeyError.unsupportedKeyType("ssh-rsa")
+        }
         let base64String = lines[(headerIndex + 1)..<footerIndex].joined()
         guard let binaryData = Data(base64Encoded: base64String, options: .ignoreUnknownCharacters) else {
             throw KeychainKeyError.invalidPEMFormat

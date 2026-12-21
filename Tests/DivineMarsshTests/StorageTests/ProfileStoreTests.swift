@@ -131,6 +131,45 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(all.first?.host, "persistent.host")
     }
 
+    func testLegacyFixtureWithoutNamePreservesFields() async throws {
+        let id = UUID()
+        let keyID = UUID()
+        let lastConnected = Date(timeIntervalSince1970: 1700000000)
+        let profile = SSHConnectionProfile(
+            id: id,
+            name: "Legacy",
+            host: "legacy.example.com",
+            port: 2222,
+            username: "deploy",
+            authMethod: .importedKey(keyID: keyID),
+            lastConnected: lastConnected,
+            autoReconnect: true,
+            keepaliveInterval: 45,
+            sessionAttach: .always(backend: .tmux, name: "work")
+        )
+        let encoded = try JSONEncoder().encode([profile])
+        var array = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        XCTAssertNotNil(array[0].removeValue(forKey: "name"))
+        let legacyData = try JSONSerialization.data(withJSONObject: array)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try legacyData.write(to: tempDir.appendingPathComponent("profiles.json"))
+
+        let store = try makeStore()
+        let all = await store.allProfiles()
+
+        XCTAssertEqual(all.count, 1)
+        XCTAssertEqual(all.first?.id, id)
+        XCTAssertNil(all.first?.name)
+        XCTAssertEqual(all.first?.host, "legacy.example.com")
+        XCTAssertEqual(all.first?.port, 2222)
+        XCTAssertEqual(all.first?.username, "deploy")
+        XCTAssertEqual(all.first?.authMethod, .importedKey(keyID: keyID))
+        XCTAssertEqual(all.first?.lastConnected, lastConnected)
+        XCTAssertEqual(all.first?.autoReconnect, true)
+        XCTAssertEqual(all.first?.keepaliveInterval, 45)
+        XCTAssertEqual(all.first?.sessionAttach, .always(backend: .tmux, name: "work"))
+    }
+
     // MARK: - Password storage (Keychain)
 
     func testPasswordStoredInKeychainNotJSON() async throws {

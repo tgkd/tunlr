@@ -35,7 +35,10 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
         self?.terminalView?.feed(byteArray: bytes[...])
     }
 
-    init(sshSession: SSHSession) {
+    private var preparedOutput: AsyncStream<ShellOutput>?
+
+    init(sshSession: SSHSession, preparedOutput: AsyncStream<ShellOutput>? = nil) {
+        self.preparedOutput = preparedOutput
         self.sshSession = sshSession
         super.init()
     }
@@ -44,11 +47,16 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
         self.terminalView = terminalView
         terminalView.terminalDelegate = self
         observeOscEvents(terminalView)
-        awaitsShell = true
+        if let preparedOutput {
+            self.preparedOutput = nil
+            startOutputFeed(from: preparedOutput)
+        } else {
+            awaitsShell = true
+        }
     }
 
     func openShellIfNeeded(cols: Int, rows: Int) {
-        guard awaitsShell else { return }
+        guard awaitsShell || latestSize?.cols != cols || latestSize?.rows != rows else { return }
         handleResize(cols: cols, rows: rows)
     }
 
@@ -245,5 +253,33 @@ final class SSHTerminalDataSource: NSObject, TerminalViewDelegate {
     deinit {
         outputTask?.cancel()
         resizeDebounceTask?.cancel()
+    }
+}
+
+final class ReviewedPaste: TerminalDelegate {
+    private var bytes = Data()
+
+    static func needsReview(_ text: String) -> Bool {
+        text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) != nil
+    }
+
+    static func multiline(_ text: String) -> Bool {
+        text.rangeOfCharacter(from: .newlines) != nil
+    }
+
+    func send(source: Terminal, data: ArraySlice<UInt8>) {
+        bytes.append(contentsOf: data)
+    }
+
+    static func encode(_ text: String, bracketed: Bool, confirmed: Bool, enter: Bool, current: Bool) -> Data? {
+        guard current, !text.isEmpty, bracketed || confirmed || !multiline(text) else { return nil }
+        let sink = ReviewedPaste()
+        let encoder = Terminal(delegate: sink)
+        if bracketed { encoder.feed(text: "\u{1B}[?2004h") }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let payload = bracketed ? normalized : normalized.replacingOccurrences(of: "\n", with: "\r")
+        guard encoder.paste(TerminalPasteRequest(text: payload)) == .textSent, !sink.bytes.isEmpty else { return nil }
+        if enter { sink.bytes.append(13) }
+        return sink.bytes
     }
 }

@@ -1,7 +1,11 @@
 import SwiftUI
 import UIKit
+import class SwiftTerm.TerminalView
 
 struct TerminalScreen: View {
+    @ObservedObject var manager: SSHSessionManager
+    @State private var review: PasteDraft?
+    @State private var pasteFailed = false
     let profile: SSHConnectionProfile
     let sshSession: SSHSession
     @ObservedObject var appearanceViewModel: AppearanceViewModel
@@ -11,6 +15,7 @@ struct TerminalScreen: View {
     @State private var flashColor: Color?
     @State private var terminalTitle: String = ""
     @State private var connectionState: ConnectionState = .disconnected
+    @State private var showSwitchWarning = false
     @State private var showDisconnectAlert = false
     @AppStorage("voiceInputEnabled") private var voiceInputEnabled = false
     @State private var dictation: DictationComposeModel
@@ -23,11 +28,13 @@ struct TerminalScreen: View {
     }
 
     init(
+        manager: SSHSessionManager,
         profile: SSHConnectionProfile,
         sshSession: SSHSession,
         appearanceViewModel: AppearanceViewModel,
         onDisconnect: @escaping () -> Void
     ) {
+        self.manager = manager
         self.profile = profile
         self.sshSession = sshSession
         _appearanceViewModel = ObservedObject(wrappedValue: appearanceViewModel)
@@ -43,24 +50,62 @@ struct TerminalScreen: View {
                 .ignoresSafeArea()
 
             TerminalViewRepresentable(
+                manager: manager,
                 sshSession: sshSession,
                 terminalTitle: $terminalTitle,
                 appearanceViewModel: appearanceViewModel,
                 dictation: dictation,
                 dictationPhase: dictation.phase,
                 voiceInputEnabled: voiceInputEnabled,
+                onReview: { text, view in
+                    let draft = PasteDraft(text: text ?? "", view: view)
+                    if let text, !ReviewedPaste.needsReview(text) {
+                        send(draft, enter: false, confirmed: false)
+                    } else {
+                        review = draft
+                    }
+                },
                 onTerminalEvent: { event in
                     eventReactor?.handle(event)
                 }
             )
             .ignoresSafeArea(.container, edges: .bottom)
 
+            .disabled(!manager.canSend)
+            .allowsHitTesting(manager.canSend)
             if let flashColor {
                 RoundedRectangle(cornerRadius: 0)
                     .stroke(flashColor, lineWidth: 4)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let message = manager.interruption {
+                VStack(spacing: 8) {
+                    Text(message)
+                    if manager.plainShell { Text("Reconnecting starts a new shell.") }
+                    if manager.attempt > 0 {
+                        Text("Attempt \(manager.attempt) of \(SSHSessionManager.attemptLimit)")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button("Retry") { Task { await manager.retry(manual: true) } }
+                            .buttonStyle(.borderedProminent)
+                        Button("Close", action: onDisconnect).buttonStyle(.bordered)
+                    }
+                }
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .padding()
+                .frame(maxWidth: .infinity)
+                .background(.regularMaterial)
+            } else if manager.switching && manager.sessionChoice == nil {
+                HStack {
+                    ProgressView("Opening session")
+                    Button("Cancel") { manager.cancelChoice() }
+                }.padding().background(.regularMaterial, in: Capsule())
             }
         }
         .ignoresSafeArea(.keyboard)
@@ -77,10 +122,24 @@ struct TerminalScreen: View {
                 .buttonStyle(.plain)
             }
             ToolbarItem(placement: .principal) {
-                Text(terminalTitle.isEmpty ? "\(profile.username)@\(profile.host)" : terminalTitle)
-                    .font(.subheadline.monospaced())
-                    .foregroundStyle(appearanceViewModel.currentTheme.isDark ? .white : .primary)
+                Button {
+                    if manager.plainShell { showSwitchWarning = true }
+                    else { Task { await manager.beginSwitch() } }
+                } label: {
+                    HStack(spacing: 4) {
+                        VStack {
+                            let address = "\(profile.username)@\(profile.host)"
+                            Text(profile.name ?? (terminalTitle.isEmpty ? address : terminalTitle))
+                                .font(.subheadline.monospaced())
+                            if profile.name != nil { Text(address).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
                     .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .disabled(!manager.canSend || manager.switching)
+                .accessibilityHint("Switch sessions")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -101,6 +160,14 @@ struct TerminalScreen: View {
                 }
                 .tint(appearanceViewModel.currentTheme.isDark ? .white : .primary)
             }
+        }
+        .sheet(item: $review) { draft in
+            PasteEditor(draft: draft) { edited, enter, confirmed in
+                send(edited, enter: enter, confirmed: confirmed)
+            }
+        }
+        .alert("Text was not sent", isPresented: $pasteFailed) {
+            Button("OK") {}
         }
         .sheet(isPresented: $showAppearance) {
             NavigationStack {
@@ -126,13 +193,24 @@ struct TerminalScreen: View {
         .toolbarBackground(appearanceViewModel.currentTheme.backgroundColor.swiftUIColor, for: .navigationBar)
         .toolbarColorScheme(appearanceViewModel.currentTheme.isDark ? .dark : .light, for: .navigationBar)
         .preferredColorScheme(appearanceViewModel.currentTheme.isDark ? .dark : .light)
+        .alert("Switch sessions?", isPresented: $showSwitchWarning) {
+            Button("Cancel", role: .cancel) {}
+            Button("Continue") { Task { await manager.beginSwitch() } }
+        } message: {
+            Text("Opening another session will close this shell. Unsaved work may be lost.")
+        }
+        .alert("Could Not Switch Sessions", isPresented: Binding(
+            get: { manager.switchFailure != nil },
+            set: { if !$0 { manager.switchFailure = nil } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text(manager.switchFailure ?? "")
+        }
         .alert("Disconnect", isPresented: $showDisconnectAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Disconnect", role: .destructive) {
-                Task {
-                    await sshSession.disconnect()
-                    onDisconnect()
-                }
+                onDisconnect()
             }
         } message: {
             Text("Are you sure you want to disconnect from \(profile.host)?")
@@ -190,11 +268,26 @@ struct TerminalScreen: View {
         }
     }
 
+    private func send(_ draft: PasteDraft, enter: Bool, confirmed: Bool) {
+        guard let data = ReviewedPaste.encode(draft.text, bracketed: draft.bracketed, confirmed: confirmed,
+                                              enter: enter, current: manager.activeSession === sshSession && manager.canSend) else {
+            pasteFailed = true
+            return
+        }
+        Task {
+            do { try await sshSession.write(data) }
+            catch { pasteFailed = true }
+        }
+    }
+
     private func observeConnectionState() async {
         for await state in await sshSession.connectionStateStream() {
             connectionState = state
             if state == .disconnected {
-                onDisconnect()
+                guard !Task.isCancelled else { return }
+                dictation.cancel()
+                review = nil
+                await manager.sessionEnded(sshSession)
                 return
             }
         }
@@ -202,3 +295,66 @@ struct TerminalScreen: View {
 
 }
 
+private struct PasteDraft: Identifiable {
+    let id = UUID()
+    var text: String
+    let view: TerminalView
+    @MainActor var bracketed: Bool { view.terminalStateSnapshot().bracketedPasteMode }
+}
+
+private struct PasteEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: PasteDraft
+    let send: (PasteDraft, Bool, Bool) -> Void
+    @State private var confirm = false
+    @State private var appendEnter = false
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                TextEditor(text: $draft.text)
+                    .font(.body.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($editing)
+                if draft.text.unicodeScalars.last.map({ CharacterSet.newlines.contains($0) }) == true {
+                    Label("Ends with a line break", systemImage: "return")
+                }
+                if !draft.bracketed {
+                    Label("Line breaks may run commands immediately.", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                }
+                HStack {
+                    Button("Paste") { submit(false) }.buttonStyle(.borderedProminent)
+                    Button("Paste + Enter") { submit(true) }.buttonStyle(.bordered)
+                }
+                .disabled(draft.text.isEmpty)
+            }
+            .padding()
+            .navigationTitle("Compose")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .onAppear { editing = true }
+            .alert("Line breaks may run commands immediately.", isPresented: $confirm) {
+                Button("Cancel", role: .cancel) {}
+                Button(appendEnter ? "Paste + Enter" : "Paste", role: .destructive) {
+                    dismiss()
+                    send(draft, appendEnter, true)
+                }
+            }
+        }
+    }
+
+    private func submit(_ enter: Bool) {
+        if !draft.bracketed && ReviewedPaste.multiline(draft.text) {
+            appendEnter = enter
+            confirm = true
+        } else {
+            dismiss()
+            send(draft, enter, false)
+        }
+    }
+}

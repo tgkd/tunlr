@@ -94,9 +94,12 @@ struct ReconnectionIntegrationTests {
 
         await manager.handleBackgroundExpiration()
         await manager.handleScenePhaseChange(.active)
-        #expect(manager.state == .idle)
-        #expect(manager.activeSession == nil)
-        #expect(manager.activeProfile == nil)
+        #expect(manager.state == .reconnecting(profileID: profile.id))
+        #expect(manager.activeSession != nil)
+        #expect(manager.activeProfile == profile)
+        #expect(manager.attempt == 0)
+        #expect(!manager.canSend)
+        await manager.disconnect()
     }
 
     // MARK: - State Restoration
@@ -219,8 +222,53 @@ struct ReconnectionIntegrationTests {
         networkProvider.isSatisfied = false
         await manager.handleScenePhaseChange(.active)
 
-        #expect(manager.state == .idle)
-        #expect(manager.activeSession == nil)
+        #expect(manager.state == .reconnecting(profileID: profile.id))
+        #expect(manager.activeSession != nil)
+        #expect(manager.activeProfile == profile)
+        #expect(manager.attempt == 1)
+        #expect(!manager.canSend)
+        await manager.disconnect()
+    }
+
+    @Test @MainActor func retriesStopCountingAtLimitAndManualRetryRestarts() async throws {
+        let (manager, _, networkProvider, _) = try makeManager()
+        let profile = makeTestProfile(autoReconnect: true)
+
+        try await manager.startSession(for: profile)
+        await manager.handleScenePhaseChange(.background)
+        await manager.handleBackgroundExpiration()
+        networkProvider.isSatisfied = false
+        await manager.handleScenePhaseChange(.active)
+        #expect(manager.attempt == 1)
+
+        while manager.attempt < SSHSessionManager.attemptLimit {
+            await manager.retry()
+        }
+        #expect(manager.attempt == SSHSessionManager.attemptLimit)
+        #expect(manager.interruption != nil)
+
+        await manager.retry(manual: true)
+        #expect(manager.attempt == 1)
+        #expect(manager.state == .reconnecting(profileID: profile.id))
+        await manager.disconnect()
+    }
+
+    @Test @MainActor func backgroundDuringRetryCancelsItAndResetsAttempts() async throws {
+        let (manager, _, networkProvider, _) = try makeManager()
+        let profile = makeTestProfile(autoReconnect: true)
+
+        try await manager.startSession(for: profile)
+        await manager.handleScenePhaseChange(.background)
+        await manager.handleBackgroundExpiration()
+        networkProvider.isSatisfied = false
+        await manager.handleScenePhaseChange(.active)
+        #expect(manager.attempt == 1)
+
+        await manager.handleScenePhaseChange(.background)
+
+        #expect(manager.attempt == 0)
+        #expect(manager.state == .backgrounded(profileID: profile.id))
+        await manager.disconnect()
     }
 
     @Test @MainActor func reconnectFailsWithConnectionError() async throws {
@@ -252,7 +300,12 @@ struct ReconnectionIntegrationTests {
         await manager.handleBackgroundExpiration()
         await manager.handleScenePhaseChange(.active)
 
-        #expect(manager.state == .idle)
+        #expect(manager.state == .reconnecting(profileID: profile.id))
+        #expect(manager.activeSession != nil)
+        #expect(manager.activeProfile == profile)
+        #expect(manager.attempt == 1)
+        #expect(!manager.canSend)
+        await manager.disconnect()
     }
 
     // MARK: - Multiple Background/Foreground Cycles

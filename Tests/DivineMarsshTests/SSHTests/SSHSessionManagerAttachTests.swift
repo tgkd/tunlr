@@ -432,7 +432,7 @@ struct SSHSessionManagerAttachTests {
         }
     }
 
-    @Test @MainActor func reconnectReattachesSameSessionByName() async throws {
+    @Test @MainActor func reconnectAsksWhenSameNameHasNewID() async throws {
         let movedWorkEntry = RemoteSessionEntry(
             backend: .tmux,
             targetID: "$7",
@@ -450,12 +450,45 @@ struct SSHSessionManagerAttachTests {
 
         await backgroundAndReconnect(manager)
 
-        #expect(discovery.callCount == 2)
-        #expect(manager.state == .active(profileID: profile.id))
-        #expect(manager.sessionChoice == nil)
-        let session = try #require(manager.activeSession)
-        #expect(session !== firstSession)
-        #expect(await session.shellCommand == movedWorkEntry.attachCommand)
+        #expect(manager.activeSession === firstSession)
+        #expect(manager.sessionChoice?.missingName == "work")
+        #expect(!manager.canSend)
+    }
+
+    @Test @MainActor func stableIDsDisambiguatePanesAndRejectReusedTmuxID() async throws {
+        let first = RemoteSessionEntry(backend: .agterm, targetID: "a", name: "work", detail: "A", attachCommand: "a")
+        let second = RemoteSessionEntry(backend: .agterm, targetID: "b", name: "work", detail: "B", attachCommand: "b")
+        let other = RemoteSessionEntry(backend: .tmux, targetID: "$1", name: "other", detail: "", attachCommand: "x")
+        #expect(SSHSessionManager.match(first, in: [second, first]) == first)
+        #expect(SSHSessionManager.match(workEntry, in: [other]) == nil)
+        let manager = try makeManager(client: MockSSHClient(), discovery: AttachTestDiscovery([[first, second]]))
+        try await manager.startSession(for: makeProfile(attach: .always(backend: .agterm, name: "work")))
+        #expect(manager.sessionChoice?.entries == [first, second])
+    }
+
+    @Test @MainActor func switchOpensOnceAndOnlyPublishesReadyShell() async throws {
+        let client = MockSSHClient()
+        let manager = try makeManager(client: client, discovery: AttachTestDiscovery([[workEntry]]))
+        try await manager.startSession(for: makeProfile(attach: .shell))
+        let previous = try #require(manager.activeSession)
+        await previous.requestPTY(cols: 123, rows: 45)
+        await manager.beginSwitch()
+        manager.cancelChoice()
+        #expect(manager.activeSession === previous)
+        client.openShellError = SSHSessionError.noActiveShell
+        await manager.beginSwitch()
+        await manager.chooseRemoteSession(workEntry)
+        #expect(manager.activeSession === previous)
+        #expect(manager.switchFailure != nil)
+        client.openShellError = nil
+        await manager.beginSwitch()
+        await manager.chooseRemoteSession(workEntry)
+        let current = try #require(manager.activeSession)
+        #expect(previous !== current)
+        #expect(client.lastPTY?.cols == 123)
+        #expect(client.lastCommand == workEntry.attachCommand)
+        #expect(manager.takeOutput(for: current) != nil)
+        #expect(manager.takeOutput(for: current) == nil)
     }
 
     @Test @MainActor func reconnectAfterAlwaysReattaches() async throws {
@@ -500,7 +533,7 @@ struct SSHSessionManagerAttachTests {
 
         await backgroundAndReconnect(manager)
 
-        #expect(manager.activeSession == nil)
+        #expect(manager.activeSession != nil)
         #expect(manager.state == .reconnecting(profileID: profile.id))
         let choice = try #require(manager.sessionChoice)
         #expect(choice.profileID == profile.id)

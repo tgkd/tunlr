@@ -23,7 +23,7 @@ final class DivineMarsshTests: XCTestCase {
         )
         let appearanceStore = try AppearanceStore(directory: dir)
         let appearanceVM = AppearanceViewModel(store: appearanceStore)
-        let view = ContentView(profileStore: store, keyManager: keyManager, sessionManager: sessionManager, appearanceViewModel: appearanceVM)
+        let view = ContentView(knownHosts: try KnownHostsStore(directory: dir), profileStore: store, keyManager: keyManager, sessionManager: sessionManager, appearanceViewModel: appearanceVM)
         XCTAssertNotNil(view.body)
     }
 }

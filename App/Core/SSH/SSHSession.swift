@@ -87,11 +87,13 @@ actor SSHSession {
     private(set) var ptyConfiguration: PTYConfiguration = PTYConfiguration()
     private(set) var lastTermination: SessionTermination?
     private(set) var shellCommand: String?
+    private(set) var endReason: SSHSessionEndReason?
 
     private var client: (any SSHClientWrapping)?
     private var shellHandle: (any SSHShellHandle)?
     private var keepaliveTask: Task<Void, Never>?
     private var stateContinuations: [UUID: AsyncStream<ConnectionState>.Continuation] = [:]
+    private var connectionToken = 0
 
     private let connectionHandler: any SSHConnectionHandling
 
@@ -127,36 +129,36 @@ actor SSHSession {
             throw SSHSessionError.alreadyConnected
         }
 
+        endReason = nil
+        lastTermination = nil
+        connectionToken += 1
+        let token = connectionToken
         updateState(.connecting)
 
         do {
             let newClient = try await connectionHandler.connect(profile: profile)
+            guard token == connectionToken, connectionState == .connecting else {
+                try? await newClient.close()
+                throw SSHSessionError.notConnected
+            }
             self.client = newClient
             updateState(.connected)
 
             newClient.onDisconnect { [weak self] in
-                Task { await self?.handleUnexpectedDisconnect() }
+                Task { await self?.handleTransportDisconnect(token: token) }
             }
 
             startKeepalive(interval: profile.keepaliveInterval)
         } catch {
-            updateState(.disconnected)
+            if token == connectionToken, connectionState == .connecting {
+                updateState(.disconnected)
+            }
             throw error
         }
     }
 
-    func disconnect() async {
-        keepaliveTask?.cancel()
-        keepaliveTask = nil
-
-        shellHandle?.cancel()
-        shellHandle = nil
-
-        if let client {
-            try? await client.close()
-        }
-        client = nil
-        updateState(.disconnected)
+    func disconnect(reason: SSHSessionEndReason = .userDisconnect) async {
+        await finish(reason: reason)
     }
 
     func requestPTY(cols: Int, rows: Int, term: String = "xterm-256color") {
@@ -198,6 +200,10 @@ actor SSHSession {
             }
         )
 
+        guard connectionState == .connected else {
+            handle.cancel()
+            return stream
+        }
         self.shellHandle = handle
         return stream
     }
@@ -251,7 +257,7 @@ actor SSHSession {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(bounded))
                 guard !Task.isCancelled else { break }
-                await self.sendKeepalive()
+                self.sendKeepalive()
             }
         }
     }
@@ -261,16 +267,44 @@ actor SSHSession {
         Task { try? await shellHandle.write(Data()) }
     }
 
-    private func handleUnexpectedDisconnect() {
-        client = nil
+    private func finish(reason: SSHSessionEndReason) async {
+        guard connectionState != .disconnected else { return }
+        connectionToken += 1
+        endReason = reason
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+
+        let handle = shellHandle
         shellHandle = nil
+        handle?.cancel()
+
+        let currentClient = client
+        client = nil
         updateState(.disconnected)
+        if let currentClient {
+            try? await currentClient.close()
+        }
+    }
+
+    private func handleTransportDisconnect(token: Int) async {
+        guard token == connectionToken, connectionState != .disconnected else { return }
+        await finish(reason: .transportLoss(nil))
     }
 
     private func handleShellEnded(_ termination: SessionTermination) async {
+        guard connectionState == .connected else { return }
         lastTermination = termination
         shellHandle = nil
-        guard connectionState == .connected else { return }
-        await disconnect()
+        let reason: SSHSessionEndReason = switch termination {
+        case .exited(let status):
+            .remoteExit(.status(status))
+        case .signaled(let name):
+            .remoteExit(.signal(name))
+        case .failed(let message):
+            .transportLoss(message)
+        case .closedWithoutStatus:
+            .unknown
+        }
+        await finish(reason: reason)
     }
 }

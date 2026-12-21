@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct DivineMarsshApp: App {
+    private let knownHosts: KnownHostsStore
     private let profileStore: ProfileStore
     private let keyManager: KeyManager
     @StateObject private var sessionManager: SSHSessionManager
@@ -23,6 +24,7 @@ struct DivineMarsshApp: App {
             fatalError("Failed to initialize app storage: \(error.localizedDescription)")
         }
 
+        knownHosts = knownHostsStore
         self.profileStore = store
         let seManager = SecureEnclaveKeyManager()
         let km = KeyManager(secureEnclaveManager: seManager, keychainManager: kcManager)
@@ -55,6 +57,7 @@ struct DivineMarsshApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(
+                knownHosts: knownHosts,
                 profileStore: profileStore,
                 keyManager: keyManager,
                 sessionManager: sessionManager,

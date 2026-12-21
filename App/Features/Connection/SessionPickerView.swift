@@ -26,7 +26,7 @@ struct SessionPickerView: View {
             List {
                 if let missingName = choice.missingName {
                     Section {
-                        Label("“\(missingName)” is no longer running.", systemImage: "info.circle")
+                        Label("“\(missingName)” could not be matched. Choose a session.", systemImage: "info.circle")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -140,6 +140,8 @@ private struct SessionPickerEntryRow: View {
                     Text(entry.detail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

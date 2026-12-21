@@ -6,7 +6,10 @@ struct ContentView: View {
     @ObservedObject var appearanceViewModel: AppearanceViewModel
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    init(profileStore: ProfileStore, keyManager: KeyManager, sessionManager: SSHSessionManager, appearanceViewModel: AppearanceViewModel) {
+    let knownHosts: KnownHostsStore
+
+    init(knownHosts: KnownHostsStore, profileStore: ProfileStore, keyManager: KeyManager, sessionManager: SSHSessionManager, appearanceViewModel: AppearanceViewModel) {
+        self.knownHosts = knownHosts
         _viewModel = StateObject(wrappedValue: ConnectionViewModel(
             profileStore: profileStore,
             keyManager: keyManager
@@ -72,6 +75,10 @@ struct ContentView: View {
                     }
                 },
                 onCancel: {
+                    if sessionManager.activeSession != nil {
+                        sessionManager.cancelChoice()
+                        return
+                    }
                     showTerminal = false
                     selectedProfile = nil
                 }
@@ -92,7 +99,7 @@ struct ContentView: View {
                 selectedProfile = nil
             }
         } message: {
-            Text("Could not connect to the server.")
+            Text(connectionError ?? "")
         }
         .alert("Host Key Changed", isPresented: Binding(
             get: { sessionManager.pendingHostKeyMismatch != nil },
@@ -103,12 +110,17 @@ struct ContentView: View {
                 Task {
                     do {
                         try await sessionManager.trust(pending)
+                        if sessionManager.activeSession != nil {
+                            if sessionManager.interruption != nil { await sessionManager.retry(manual: true) }
+                            else { await sessionManager.beginSwitch() }
+                            return
+                        }
                         try await sessionManager.startSession(for: profile)
                         try? await viewModel.markConnected(id: profile.id)
                     } catch SSHSessionManagerError.superseded {
                     } catch {
                         if sessionManager.pendingHostKeyMismatch == nil {
-                            connectionError = error.localizedDescription
+                            connectionError = SSHConnectionErrorPresentation(error: error).detail
                             showingConnectionError = true
                         }
                     }
@@ -116,6 +128,7 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) {
                 sessionManager.dismissPendingHostKey()
+                guard sessionManager.activeSession == nil else { return }
                 showTerminal = false
                 selectedProfile = nil
             }
@@ -141,7 +154,7 @@ struct ContentView: View {
                     } catch SSHSessionManagerError.superseded {
                     } catch {
                         if sessionManager.pendingHostKeyMismatch == nil {
-                            connectionError = error.localizedDescription
+                            connectionError = SSHConnectionErrorPresentation(error: error).detail
                             showingConnectionError = true
                         }
                     }
@@ -167,10 +180,10 @@ struct ContentView: View {
         .onChange(of: sessionManager.state) { oldState, newState in
             guard showTerminal, newState == .idle else { return }
             switch oldState {
-            case .backgrounded, .reconnecting:
+            case .backgrounded, .reconnecting, .active:
                 showTerminal = false
                 selectedProfile = nil
-            case .idle, .active:
+            case .idle:
                 break
             }
         }
@@ -189,15 +202,9 @@ struct ContentView: View {
         }
     }
 
-    private var isManagerDrivenTeardown: Bool {
-        switch sessionManager.state {
-        case .backgrounded, .reconnecting: return true
-        case .idle, .active: return false
-        }
-    }
-
     private var connectionList: some View {
         ConnectionListView(
+            knownHosts: knownHosts,
             viewModel: viewModel,
             appearanceViewModel: appearanceViewModel,
             activeProfileID: showTerminal ? selectedProfile?.id : nil
@@ -211,11 +218,12 @@ struct ContentView: View {
         if let profile = selectedProfile {
             if let session = sessionManager.activeSession {
                 TerminalScreen(
+                    manager: sessionManager,
                     profile: profile,
                     sshSession: session,
                     appearanceViewModel: appearanceViewModel,
                     onDisconnect: {
-                        guard !isSwitchingConnection, !isManagerDrivenTeardown else { return }
+                        guard !isSwitchingConnection, sessionManager.activeSession === session else { return }
                         showTerminal = false
                         selectedProfile = nil
                     }
@@ -262,7 +270,7 @@ struct ContentView: View {
                 } catch SSHSessionManagerError.superseded {
                 } catch {
                     if sessionManager.pendingHostKeyMismatch == nil {
-                        connectionError = error.localizedDescription
+                        connectionError = SSHConnectionErrorPresentation(error: error).detail
                         showingConnectionError = true
                     }
                 }

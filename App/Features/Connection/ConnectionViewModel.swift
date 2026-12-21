@@ -50,6 +50,7 @@ final class ConnectionViewModel: ObservableObject, Sendable {
         host: String,
         port: UInt16,
         username: String,
+        name: String? = nil,
         authMethod: SSHAuthMethod,
         password: String?,
         autoReconnect: Bool,
@@ -60,6 +61,7 @@ final class ConnectionViewModel: ObservableObject, Sendable {
         try validateKeepaliveInterval(keepaliveInterval)
 
         let profile = SSHConnectionProfile(
+            name: Self.trimmedName(name),
             host: host.trimmingCharacters(in: .whitespacesAndNewlines),
             port: port,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -78,8 +80,18 @@ final class ConnectionViewModel: ObservableObject, Sendable {
     ) async throws {
         try validateFields(host: profile.host, username: profile.username, port: profile.port)
         try validateKeepaliveInterval(profile.keepaliveInterval)
-        try await profileStore.updateProfile(profile, password: password)
+        var normalized = profile
+        normalized.name = Self.trimmedName(profile.name)
+        try await profileStore.updateProfile(normalized, password: password)
         await loadProfiles()
+    }
+
+    private nonisolated static func trimmedName(_ name: String?) -> String? {
+        guard let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     func deleteProfile(id: UUID) async throws {

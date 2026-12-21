@@ -7,6 +7,7 @@ final class TerminalViewController: UIViewController {
     private(set) var terminalView: TerminalView!
     private(set) var dataSource: SSHTerminalDataSource
 
+    var onReview: ((String?, TerminalView) -> Void)?
     var onTitleChange: ((String) -> Void)?
     var onSizeChange: ((Int, Int) -> Void)?
     var onTerminalEvent: ((TerminalEvent) -> Void)?
@@ -67,6 +68,14 @@ final class TerminalViewController: UIViewController {
         accessory.showMicButton = voiceInputEnabled
         accessory.onMicrophoneTapped = { [weak self] in
             self?.dictation.micTapped()
+        }
+        accessory.onPasteReview = { [weak self] in
+            guard let self, let text = UIPasteboard.general.string else { return }
+            self.onReview?(text, self.terminalView)
+        }
+        accessory.onCompose = { [weak self] in
+            guard let self else { return }
+            self.onReview?(nil, self.terminalView)
         }
         view.addSubview(accessory)
         toolbarAccessory = accessory

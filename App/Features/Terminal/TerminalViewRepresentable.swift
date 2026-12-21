@@ -1,17 +1,20 @@
 import SwiftUI
+import SwiftTerm
 
 struct TerminalViewRepresentable: UIViewControllerRepresentable {
+    let manager: SSHSessionManager
     let sshSession: SSHSession
     @Binding var terminalTitle: String
     @ObservedObject var appearanceViewModel: AppearanceViewModel
     let dictation: DictationComposeModel
     let dictationPhase: DictationPhase
     var voiceInputEnabled: Bool = false
+    var onReview: ((String?, TerminalView) -> Void)?
     var onTerminalReady: ((TerminalViewController) -> Void)?
     var onTerminalEvent: ((TerminalEvent) -> Void)?
 
     func makeUIViewController(context: Context) -> TerminalViewController {
-        let dataSource = SSHTerminalDataSource(sshSession: sshSession)
+        let dataSource = SSHTerminalDataSource(sshSession: sshSession, preparedOutput: manager.takeOutput(for: sshSession))
         let viewController = TerminalViewController(dataSource: dataSource, dictation: dictation)
         let appearanceViewModel = appearanceViewModel
         viewController.onTitleChange = { title in
@@ -23,6 +26,7 @@ struct TerminalViewRepresentable: UIViewControllerRepresentable {
             updated.fontSize = size
             Task { await appearanceViewModel.update(updated) }
         }
+        viewController.onReview = onReview
         viewController.onTerminalEvent = onTerminalEvent
         viewController.voiceInputEnabled = voiceInputEnabled
         context.coordinator.viewController = viewController
