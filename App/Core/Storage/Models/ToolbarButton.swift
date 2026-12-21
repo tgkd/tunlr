@@ -37,6 +37,18 @@ enum ToolbarButtonKind: String, Codable, Sendable, CaseIterable, Identifiable {
         }
     }
 
+    var symbolName: String? {
+        switch self {
+        case .esc: return "escape"
+        case .ctrl: return "control"
+        case .alt: return "option"
+        case .tab: return "arrow.right.to.line"
+        case .shiftTab: return "arrow.left.to.line"
+        case .enter: return "return"
+        default: return nil
+        }
+    }
+
     var isRepeatable: Bool {
         switch self {
         case .arrowUp, .arrowDown, .arrowLeft, .arrowRight: return true

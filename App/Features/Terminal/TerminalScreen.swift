@@ -102,10 +102,19 @@ struct TerminalScreen: View {
                 .frame(maxWidth: .infinity)
                 .background(.regularMaterial)
             } else if manager.switching && manager.sessionChoice == nil {
-                HStack {
-                    ProgressView("Opening session")
+                HStack(spacing: 14) {
+                    Text("Opening session")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
                     Button("Cancel") { manager.cancelChoice() }
-                }.padding().background(.regularMaterial, in: Capsule())
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .font(.callout)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .background(.regularMaterial, in: Capsule())
             }
         }
         .ignoresSafeArea(.keyboard)

@@ -447,7 +447,7 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         altButton = nil
 
         for kind in appearance.toolbarButtons {
-            let button = makeKeyCap(title: kind.displayTitle)
+            let button = makeKeyCap(title: kind.displayTitle, symbol: kind.symbolName)
             button.accessibilityLabel = kind.settingsLabel
             button.addAction(UIAction { [weak self] _ in
                 self?.press(kind)
@@ -556,15 +556,23 @@ final class SimpleTerminalAccessory: UIInputView, UIInputViewAudioFeedback {
         keyboardButton.accessibilityLabel = isKeyboardDocked ? "Hide keyboard" : "Show keyboard"
     }
 
-    private func makeKeyCap(title: String) -> UIButton {
+    private func makeKeyCap(title: String, symbol: String? = nil) -> UIButton {
         var cfg = UIButton.Configuration.gray()
         cfg.baseForegroundColor = textColor
         cfg.cornerStyle = .fixed
         cfg.background.cornerRadius = metrics.keyCornerRadius
         cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
-        var attributes = AttributeContainer()
-        attributes.font = .systemFont(ofSize: metrics.keyFontSize, weight: .regular)
-        cfg.attributedTitle = AttributedString(title, attributes: attributes)
+        if let symbol {
+            cfg.image = UIImage(systemName: symbol)
+            cfg.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+                pointSize: metrics.keyFontSize,
+                weight: .regular
+            )
+        } else {
+            var attributes = AttributeContainer()
+            attributes.font = .systemFont(ofSize: metrics.keyFontSize, weight: .regular)
+            cfg.attributedTitle = AttributedString(title, attributes: attributes)
+        }
         let button = UIButton(type: .system)
         button.configuration = cfg
         return button
